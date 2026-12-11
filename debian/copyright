@@ -18,7 +18,6 @@ Files-Included:
  PIEGfxDE33.h
  PIEGfxDE33Capture.cpp
  PIEGfxDevices.cpp
- PIEGfxHVS.h
  PIEGfxMali.cpp
  PIEGfxPlatform.h
  PIEGfxPower.cpp
@@ -30,6 +29,7 @@ Files-Included:
  PIEGfxVOP2.h
  include/PIEBootFramebuffer.h
  include/PIEGfx.h
+ include/PIEGfxHVS.h
  include/PIEVOP2.h
  tools/Makefile
  tools/piegfxctl.c

@@ -3,3 +3,4 @@
 usr/include/PIEGfx/PIEGfx.h
 usr/include/PIEGfx/PIEBootFramebuffer.h
 usr/include/PIEGfx/PIEVOP2.h
+usr/include/PIEGfx/PIEGfxHVS.h

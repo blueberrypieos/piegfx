@@ -54,7 +54,7 @@ install: all
 	rm -rf $(DESTDIR)/Library/Extensions/PIEGfx.kext
 	cp -R $(KEXT_OBJ)/PIEGfx.kext $(DESTDIR)/Library/Extensions/
 	install -m 755 $(O)/tools/piegfxctl $(DESTDIR)/usr/sbin/
-	install -m 644 include/PIEGfx.h include/PIEVOP2.h include/PIEBootFramebuffer.h $(DESTDIR)/usr/include/PIEGfx/
+	install -m 644 include/PIEGfx.h include/PIEVOP2.h include/PIEBootFramebuffer.h include/PIEGfxHVS.h $(DESTDIR)/usr/include/PIEGfx/
 
 clean:
 	rm -rf $(O)

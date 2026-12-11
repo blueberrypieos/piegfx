@@ -27,7 +27,7 @@ The build combines the SDK and development root under `O/sdk`.
 Both the kext and piegfxctl build with warnings treated as errors.
 
 `piegfx` installs the kext and piegfxctl.
-`piegfx-dev` installs PIEGfx.h, PIEBootFramebuffer.h and PIEVOP2.h.
+`piegfx-dev` installs PIEGfx.h, PIEBootFramebuffer.h, PIEVOP2.h and PIEGfxHVS.h.
 VOP2 recovery images and helpers stay private.
 The runtime requires pieosurface 1 or later.
 
