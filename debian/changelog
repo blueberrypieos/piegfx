@@ -1,0 +1,110 @@
+piegfx (1) blueberry-pie-os; urgency=medium
+
+  * Package independent display and GPU access with checked console bindings.
+  * Use the kernel display handoff and managed graphics power interfaces.
+  * Retain checked recovery images and report unavailable graphics domains.
+  * Return verified native release results before closing Display connections.
+  * Revoke Mali mappings when clock operations first report a fault.
+  * Preserve Display frame notifications while retirement observation starts.
+  * Serialize notification teardown with port registration.
+  * Count sampled frames while a Display notification is pending.
+  * Retry a pending VO reference release at service stop after restoration.
+  * Keep Display release results available after service stop.
+  * Revoke Mali mappings on confirmed faults after active calls drain.
+  * Keep mappings for clock errors without a domain fault.
+  * Qualify the Miyoo Flip and use the managed Mali clock profile.
+  * Support the RG40XX H with H700 Mali access and console Copy.
+  * Accept checked boot timing when the panel name is unknown.
+  * Add verified firmware clock state changes on the Pi.
+  * Compare VOP2 auxiliary controls with validated boot defaults.
+  * Latch VOP2 window disables before restoring boot routing.
+  * Verify retained console translations and log each restoration failure.
+  * Accept inactive MMUs when NoIOMMU VOP2 outputs are stopped.
+  * Verify Pi display clock enables by their state or a checked nonzero rate.
+  * Release retained native ownership at service stop.
+  * Restore RK3566 VOP2 from one register table and verify what the console
+    needs.
+  * Drain BCM2711 V3D AXI traffic before stopping its bridges.
+  * Retry quarantined memory once its engines are proved idle.
+  * Clean and invalidate cached copy sources before reading them.
+  * Drive the H700 DE33 display engine natively from the kernel's checked boot
+    display and recovery image.
+  * Build scattered buffers from 16 KiB-aligned pieces on 4 KiB-page kernels.
+  * Keep interrupt sources registered when a client closes.
+  * Release Mali storage per address space.
+  * Keep BCM2712 V3D power-off in the hub and SMS windows.
+  * Hold one firmware lock across BCM2712 V3D power requests and reset the
+    engine before power-off.
+  * Power BCM2712 V3D on after a reload or a client's own SMS power-off, with
+    the full settle and the MMU cleared before the GMP restarts.
+  * Leave the BCM2711 TXP writeback out of the Display devices, since HVS
+    retirement does not cover its writes.
+  * Release storage of a powered V3D with its MMU disabled only after its GMP
+    is stopped and drained, then restore the GMP.
+  * Report a cause for each Busy entry of a release batch.
+  * Show the background on Pi outputs that have no recovery storage when the
+    display owner goes, so its storage is released.
+  * Release native ownership at close when the Pi booted without a video
+    console.
+  * Log a DE33 trace wake after the write, not between the line read and the
+    write.
+  * Finish BCM2711 V3D isolation after a bridge timeout, undo a failed bridge
+    start and report a stopped GMP as Unknown power.
+  * Drain the V3D GMP on its traffic bits only, so a sticky overflow or reset
+    flag cannot block retirement.
+  * Retire BCM2712 V3D with the SMS and hub windows alone; core0 stays mapped
+    for job submission.
+  * Check the clock in every Pi firmware clock reply and the rate in ClockSet
+    replies.
+  * Wait out the BCM2712 V3D settle before taking method ownership, so other
+    methods are not held for 2 s.
+  * Keep VOP2 interrupt enables written directly during a retirement wait, and
+    leave console frame start on after it while the client's line is enabled.
+  * Restore VOP2 once per Display close. The native verifier rewrites only the
+    late interrupt enables before its recheck.
+  * Unlock a Mali address space whose lock or flush times out once it reads
+    idle, and revoke the Mali mappings when the space stays active.
+  * End a timer VOP2 retirement check after two frame starts with a pending
+    configuration.
+  * Keep VOP2 storage busy while a cluster window is enabled.
+  * Turn off display MMU paging when restoring the VOP2 console and at panic
+    replay.
+  * Latch Mali retirement failures only for a GPU that ran, and report its
+    usable power state.
+  * Use the VOP2 port 1 DSI boot output and ignore other boot outputs.
+  * Log a VOP2 console restore that fails at service stop.
+  * Apply a DE33 plan that misses its window one vblank later, and wait for
+    DE33 windows outside the method section.
+  * Write DE33 disables first and enables last, and start a write only when
+    it can finish inside its window.
+  * Deliver every observed DE33 vblank and reset the LCD0 line for each
+    Display connection.
+  * Guard the DE33 clock bits the kernel holds for the display, and check
+    SRAM C again next to commits and slot decodes.
+  * Check DE33 quarantine again two frames after a plan replaces quarantined
+    storage.
+  * Log failures and one summary line per power request and close unless
+    piegfx_trace is set.
+  * Drive the DE33 natively only in the one qualified boot mode, checked by a
+    function that pie-gpud shares.
+  * Turn a DE33 layer off while its size changes, so no partial write reads
+    past either validated span.
+  * Answer the RK3566 graphics suspend step for the Mali: ask pie-gpud to
+    quiesce, revoke its register mappings, mask and disable the Mali
+    interrupts, and tell it after the wake whether the GPU was reset or lost.
+  * Read no Mali register from the suspend quiesce to the resume, and keep a
+    power call that the kernel answers Busy in that window from latching a
+    failure.
+  * Treat the kernel's suspended GPU state as the start of that window,
+    accept interrupt acks while suspended, keep pending events across the
+    resume, and answer a late suspend ack with Aborted.
+  * Accept a Busy clock query in the kernel's suspended state, and accept
+    Mali interrupt acks during a GPU reset.
+  * Accept a Mali interrupt ack on a disabled line, keep the one-time fault
+    revocation for a real fault after a stuck address space, count a DE33
+    submit as held only when entering it used up the two frames, and turn a
+    resized DE33 layer's blender pipe off before the layer.
+  * Tell an RK3566 display client after each system wake that the display
+    controller lost its registers, so it commits its windows again.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Sun, 06 Dec 2026 00:00:00 +0000

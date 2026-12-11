@@ -1,0 +1,30 @@
+Source: piegfx
+Section: kernel
+Priority: optional
+Maintainer: Maxwell <maxwell@blueberrypieos.com>
+Build-Depends: pietoolchain-host (>= 0.3.3), pietoolchain-sdk (>= 0.3.6),
+ blueberry-pie-os-kernel-dev (>= 12377.121.6+pie17),
+ pieosurface-dev (>= 1)
+Standards-Version: 4.7.3
+Homepage: https://github.com/blueberrypieos/piegfx
+Vcs-Git: https://github.com/blueberrypieos/piegfx.git
+Vcs-Browser: https://github.com/blueberrypieos/piegfx
+Rules-Requires-Root: no
+
+Package: piegfx
+Architecture: darwin-arm64
+Depends: base-files (>= 9), blueberry-pie-os-kernel (>= 12377.121.6+pie17),
+ kext-tools (>= 2), pieosurface (>= 1), pie-console-copy-abi (= 2),
+ iokit, libsystem
+Description: display and GPU access for PIE boards
+ PIEGfx.kext provides independent administrator display and GPU clients.
+ It provides register access, interrupts, buffers, IOSurface imports,
+ power control and console recovery. A separate service copies frames to
+ the current console. The piegfxctl tool lists resources and exercises the interface.
+
+Package: piegfx-dev
+Section: libdevel
+Architecture: darwin-arm64
+Depends: piegfx (= ${binary:Version})
+Description: display and GPU access for PIE boards: development files
+ Headers for discovery, display, GPU and common console clients.

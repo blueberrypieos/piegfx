@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+<!-- Copyright (c) 2026 The Blueberry Pie OS Authors -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>English</string>
+	<key>CFBundleExecutable</key><string>PIEGfx</string>
+	<key>CFBundleIdentifier</key><string>com.blueberrypieos.driver.PIEGfx</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>PIEGfx</string>
+	<key>CFBundlePackageType</key><string>KEXT</string>
+	<key>CFBundleShortVersionString</key><string>1</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>OSBundleCompatibleVersion</key><string>1</string>
+	<key>IOKitPersonalities</key>
+	<dict>
+		<key>PIEBootFramebufferController</key>
+		<dict>
+			<key>CFBundleIdentifier</key><string>com.blueberrypieos.driver.PIEGfx</string>
+			<key>IOClass</key><string>PIEBootFramebufferController</string>
+			<key>IOMatchCategory</key><string>PIEBootFramebufferController</string>
+			<key>IOProviderClass</key><string>IOResources</string>
+			<key>IOResourceMatch</key><string>IOKit</string>
+		</dict>
+		<key>PIEGfxController</key>
+		<dict>
+			<key>CFBundleIdentifier</key><string>com.blueberrypieos.driver.PIEGfx</string>
+			<key>IOClass</key><string>PIEGfxController</string>
+			<key>IOProviderClass</key><string>IOService</string>
+			<key>IONameMatch</key>
+			<array>
+				<string>brcm,bcm2712d0-vc6</string>
+				<string>brcm,bcm2712-vc6</string>
+				<string>brcm,bcm2711-vc5</string>
+				<string>rockchip,rk3568-mali</string>
+				<string>allwinner,sun50i-h616-mali</string>
+				<string>arm,mali-bifrost</string>
+			</array>
+		</dict>
+	</dict>
+	<key>OSBundleLibraries</key>
+	<dict>
+		<key>com.apple.kpi.bsd</key><string>8.0</string>
+		<key>com.apple.kpi.iokit</key><string>8.0</string>
+		<key>com.apple.kpi.libkern</key><string>8.0</string>
+		<key>com.apple.kpi.mach</key><string>8.0</string>
+		<key>com.apple.kpi.unsupported</key><string>8.0</string>
+		<key>com.blueberrypieos.kpi.platform</key><string>1.0</string>
+		<key>com.blueberrypieos.iokit.IOSurface</key><string>1</string>
+	</dict>
+</dict>
+</plist>
