@@ -352,10 +352,22 @@ void
 PIEGfxUserClient::cleanup(void)
 {
 	cleanupNotifications();
-	for (MemoryObject *object = fMemoryObjects; object != NULL; object = object->next) {
-		revokeMemory(object->memory);
-		OSSafeReleaseNULL(object->memory);
+	MemoryObject *gpuOnly = NULL;
+	MemoryObject **displayTail = &fClosingMemory;
+	for (uint32_t i = 0; i < fHandles.capacity; i++) {
+		for (MemoryObject *object = fHandles.buckets[i]; object != NULL; object = object->hashNext) {
+			revokeMemory(object->memory);
+			OSSafeReleaseNULL(object->memory);
+			if (object->engineMask() & kPIEGfxDisplayEngines) {
+				*displayTail = object;
+				displayTail = &object->next;
+			} else {
+				object->next = gpuOnly;
+				gpuOnly = object;
+			}
+		}
 	}
+	*displayTail = gpuOnly;
 	for (unsigned i = 0; i < kPIEGfxMaxRegions; i++) {
 		revokeMemory(fRegionMemory[i]);
 		OSSafeReleaseNULL(fRegionMemory[i]);
@@ -369,10 +381,10 @@ PIEGfxUserClient::free(void)
 		fController->releaseClient(this);
 	}
 	cleanup();
-	while (fMemoryObjects != NULL) {
-		MemoryObject *object = fMemoryObjects;
+	while (fClosingMemory != NULL) {
+		MemoryObject *object = fClosingMemory;
 		unlinkMemory(object);
-		fController->retainMemory(object, "connection cleanup could not enter the controller gate");
+		fController->retainMemory(&object, 1, "connection cleanup could not enter the controller gate");
 	}
 	OSSafeReleaseNULL(fController);
 	IOUserClient::free();

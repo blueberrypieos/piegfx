@@ -152,6 +152,12 @@ PIEGfxUserClient::setConsoleMode(IOExternalMethodArguments *args, PIEGfxScanoutF
 			destroyMemory(object);
 			return kIOReturnNotPermitted;
 		}
+		object->console = true;
+		result = publishMemory(object);
+		if (result != kIOReturnSuccess) {
+			destroyMemory(object);
+			return result;
+		}
 		PE_Video video = {};
 		video.v_baseAddr = (unsigned long)physical | 1UL;
 		video.v_width = request.width;
@@ -171,7 +177,7 @@ PIEGfxUserClient::setConsoleMode(IOExternalMethodArguments *args, PIEGfxScanoutF
 			__c11_atomic_store(&fController->fConsoleSnapshot, previous, __ATOMIC_RELEASE);
 			__c11_atomic_store(&fController->fPanicSnapshot, panic, __ATOMIC_RELEASE);
 			fController->fConsoleVisible = visible;
-			destroyMemory(object);
+			releaseMemory(object);
 			return error == ENOMEM ? kIOReturnNoMemory : kIOReturnBadArgument;
 		}
 		PIEGfxBuffer *old = fController->fConsoleBuffer;
@@ -188,8 +194,6 @@ PIEGfxUserClient::setConsoleMode(IOExternalMethodArguments *args, PIEGfxScanoutF
 		if (oldObject != NULL) {
 			releaseMemory(oldObject);
 		}
-		object->console = true;
-		publishMemory(object);
 		fConsoleHandle = object->info.handle;
 		OSSafeReleaseNULL(old);
 	}
@@ -245,7 +249,11 @@ PIEGfxUserClient::reuseConsoleBuffer(MemoryObject **output)
 		destroyMemory(object);
 		return result != kIOReturnSuccess ? result : kIOReturnNotPermitted;
 	}
-	publishMemory(object);
+	result = publishMemory(object);
+	if (result != kIOReturnSuccess) {
+		destroyMemory(object);
+		return result;
+	}
 	fConsoleHandle = object->info.handle;
 	*output = object;
 	return kIOReturnSuccess;

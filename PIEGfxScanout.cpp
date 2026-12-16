@@ -193,7 +193,8 @@ PIEGfxController::logBusy(uint32_t selector, uint32_t handle, const PIEGfxScanou
 
 bool
 PIEGfxController::listReferences(const uint32_t *words, uint32_t count,
-    PIEGfxMemoryObject *objects, bool single, PIEGfxScanoutFailure *failure) const
+    PIEGfxMemoryObject *objects, bool single, PIEGfxScanoutFailure *failure,
+    PIEGfxScanoutBatch::Observation *observation) const
 {
 	describeMemory(objects, failure);
 	bool gen6 = fSoC == kPIEGfxSoCBCM2712;
@@ -252,6 +253,9 @@ PIEGfxController::listReferences(const uint32_t *words, uint32_t count,
 			if (failure != NULL) {
 				failure->reason = "plane-range-overflow";
 			}
+			return true;
+		}
+		if (observation != NULL && !observation->record(plane.address, length, true)) {
 			return true;
 		}
 		for (PIEGfxMemoryObject *object = objects; object != NULL; object = single ? NULL : object->next) {
@@ -321,6 +325,9 @@ PIEGfxController::liveListReferences(uint32_t head, uint32_t listWords,
 	} else {
 		if (batch == NULL) {
 			references = listReferences(words, capture.count, objects, single, failure);
+		} else if (batch->observation != NULL) {
+			references = listReferences(words, capture.count, NULL, true, NULL, batch->observation);
+			*batchReferences = references ? UINT64_MAX : 0;
 		} else {
 			*batchReferences = 0;
 			for (uint32_t i = 0; i < batch->count; i++) {
@@ -517,6 +524,29 @@ PIEGfxController::scanoutReferences(const PIEGfxHVSLayout &layout, uint32_t list
 }
 
 uint64_t
+PIEGfxController::unreferencedBuffers(const PIEGfxScanoutBatch *batch) const
+{
+	const PIEGfxScanoutBatch::Observation &observation = *batch->observation;
+	if (!observation.valid) {
+		return 0;
+	}
+	uint64_t safe = UINT64_MAX >> (64U - batch->count);
+	for (uint32_t i = 0; i < batch->count; i++) {
+		if (batch->objects[i]->console) {
+			continue;
+		}
+		for (uint32_t j = 0; j < observation.count; j++) {
+			const PIEGfxSegment &span = observation.spans[j];
+			if (memoryOverlaps(batch->objects[i], span.busAddress, span.length)) {
+				safe &= ~(1ULL << i);
+				break;
+			}
+		}
+	}
+	return safe;
+}
+
+uint64_t
 PIEGfxController::retireScanoutBatch(PIEGfxScanoutBatch *batch)
 {
 	if (batch->count == 0 || batch->count > kPIEGfxMaxReleaseMemoryBatch) {
@@ -524,6 +554,12 @@ PIEGfxController::retireScanoutBatch(PIEGfxScanoutBatch *batch)
 	}
     if (fSoC == kPIEGfxSoCRK3566) return fVOP2Ready ? retireVOP2Batch(batch) : 0;
     if (fSoC == kPIEGfxSoCH700) return retireDE33Batch(batch);
+	if (batch->observation != NULL) {
+		if (batch->observation->attempted) {
+			return unreferencedBuffers(batch);
+		}
+		batch->observation->attempted = true;
+	}
 	PIEGfxHVSLayout layout;
 	uint32_t listWords;
 	if (!scanoutLayout(&layout, &listWords)) {
@@ -558,7 +594,11 @@ PIEGfxController::retireScanoutBatch(PIEGfxScanoutBatch *batch)
 		}
 		uint32_t safe = piegfxHVSRetirementProgress(frames, current, 0, unstable, 0, idle);
 		if (safe == kAllChannels) {
-			return pending;
+			if (batch->observation == NULL) {
+				return pending;
+			}
+			batch->observation->valid = true;
+			return unreferencedBuffers(batch);
 		}
 		for (uint32_t channel = 0; channel < kPIEGfxMaxConsoleChannels; channel++) {
 			if ((safe & (1U << channel)) == 0 && piegfxHVSFrameExpired(&wait, channel, now)) {
@@ -948,16 +988,20 @@ PIEGfxController::retireConsoleBuffer(bool stop, PIEGfxScanoutFailure *failure)
 }
 
 void
-PIEGfxController::retainMemory(PIEGfxMemoryObject *object, const char *reason)
+PIEGfxController::retainMemory(PIEGfxMemoryObject **objects, uint32_t count, const char *reason)
 {
-	if (!object->quarantined) retain();
-	object->quarantined = true;
-	object->next = fRetainedMemory;
-	fRetainedMemory = object;
-	fRetainedCount++;
-	fRetainedBytes += object->info.length;
-	IOLog("PIEGfx: retaining %.8s %u, %llu bytes target=%u: %.80s\n", object->surface != NULL ? "surface" : "buffer",
-	    object->info.handle, (unsigned long long)object->info.length, object->info.target, reason);
+	uint64_t bytes = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		PIEGfxMemoryObject *object = objects[i];
+		if (!object->quarantined) retain();
+		object->quarantined = true;
+		object->next = fRetainedMemory;
+		fRetainedMemory = object;
+		bytes += object->info.length;
+	}
+	fRetainedCount += count;
+	fRetainedBytes += bytes;
+	IOLog("PIEGfx: retaining %u objects, %llu bytes: %.80s\n", count, (unsigned long long)bytes, reason);
 	publishRetainedMemory();
 	gated(^IOReturn {
 		retainedEvent(kPIEGfxRetainedRetryMinMS);
@@ -972,18 +1016,20 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
     uint64_t safe = UINT64_MAX >> (64U - batch->count);
     bzero(batch->causes, sizeof(batch->causes));
     PIEGfxScanoutBatch display = {};
+    display.observation = batch->observation;
     uint32_t indices[kPIEGfxMaxReleaseMemoryBatch];
     for (uint32_t i = 0; i < batch->count; i++) {
         PIEGfxMemoryObject *object = batch->objects[i];
-        if (!object->engines || (object->engines & ~((1U << kPIEGfxExtendedTargetCount) - 1U))) {
+        uint32_t engines = object->engineMask();
+        if (!engines || (engines & ~((1U << kPIEGfxExtendedTargetCount) - 1U))) {
             safe &= ~(1ULL << i);
             batch->causes[i] = kPIEGfxReleaseCauseEngines;
             continue;
         }
-        if (((object->engines & (1U << kPIEGfxTargetV3D)) && (!fV3DNode || fV3DRetirementFailed)) ||
-            ((object->engines & (1U << kPIEGfxTargetMali)) && (!fMaliNode || fMaliRetirementFailed))) {
+        if (((engines & (1U << kPIEGfxTargetV3D)) && (!fV3DNode || fV3DRetirementFailed)) ||
+            ((engines & (1U << kPIEGfxTargetMali)) && (!fMaliNode || fMaliRetirementFailed))) {
             safe &= ~(1ULL << i);
-            bool mali = (object->engines & (1U << kPIEGfxTargetMali)) != 0;
+            bool mali = (engines & (1U << kPIEGfxTargetMali)) != 0;
             batch->causes[i] = mali ? kPIEGfxReleaseCauseMaliRetirement : kPIEGfxReleaseCauseV3DRetirement;
             if (failureOut) {
                 failureOut->source = "gpu";
@@ -992,8 +1038,8 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
             }
             continue;
         }
-        if (object->engines & ((1U << kPIEGfxTargetHVS) | (1U << kPIEGfxTargetVOP2) | (1U << kPIEGfxTargetDE33))) {
-            if (!object->console && ((object->engines & (1U << kPIEGfxTargetHVS)) && snapshotReferences(object, true, failureOut))) {
+        if (engines & kPIEGfxDisplayEngines) {
+            if (!object->console && ((engines & (1U << kPIEGfxTargetHVS)) && snapshotReferences(object, true, failureOut))) {
                 safe &= ~(1ULL << i);
                 batch->causes[i] = kPIEGfxReleaseCauseDisplay;
             } else {
@@ -1011,22 +1057,23 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
             }
         }
     }
-    uint32_t flushed = 0;
+    uint32_t flushed = 0, failed = 0;
     IOLockLock(fRegisterLock);
     for (uint32_t i = 0; i < batch->count; i++) {
         if (!(safe & (1ULL << i))) continue;
         PIEGfxMemoryObject *object = batch->objects[i];
+        uint32_t engines = object->engineMask();
         PIEGfxScanoutFailure failure = {};
         bool busy = false;
-        if (object->engines & (1U << kPIEGfxTargetV3D)) {
+        if (engines & (1U << kPIEGfxTargetV3D)) {
             busy = !fV3DNode || fV3DRetirementFailed;
             if (busy) { failure.source = "gpu"; failure.reason = "v3d-retirement"; failure.cause = kPIEGfxReleaseCauseV3DRetirement; }
             else busy = v3dMemoryReferences(object, &failure);
         }
-        if (!busy && (object->engines & (1U << kPIEGfxTargetMali))) {
+        if (!busy && (engines & (1U << kPIEGfxTargetMali))) {
             busy = !fMaliNode || fMaliRetirementFailed;
             if (busy) { failure.source = "gpu"; failure.reason = "mali-retirement"; failure.cause = kPIEGfxReleaseCauseMaliRetirement; }
-            else busy = batch->named ? maliSpaceReferences(object, batch->spaces[i], &flushed, &failure) :
+            else busy = batch->named ? maliSpaceReferences(object, batch->spaces[i], &flushed, &failed, &failure) :
                 maliMemoryReferences(object, &failure);
         }
         if (busy) {
@@ -1041,32 +1088,42 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
 }
 
 void
-PIEGfxController::cleanupMemory(PIEGfxUserClient *client)
+PIEGfxController::cleanupMemory(PIEGfxUserClient *client, PIEGfxScanoutBatch::Observation *shared)
 {
-    while (client->fMemoryObjects) {
+    client->consolidateDisplayImports();
+    while (client->fClosingMemory) {
         PIEGfxScanoutBatch batch = {};
-        for (PIEGfxMemoryObject *object = client->fMemoryObjects;
+        batch.observation = shared;
+        for (PIEGfxMemoryObject *object = client->fClosingMemory;
             object && batch.count < kPIEGfxMaxReleaseMemoryBatch; object = object->next) batch.objects[batch.count++] = object;
         uint64_t safe = retireMemoryBatch(&batch);
+        uint32_t held = 0;
         for (uint32_t i = 0; i < batch.count; i++) {
             PIEGfxMemoryObject *object = batch.objects[i];
-            if ((safe & (1ULL << i)) || object->console) client->releaseMemory(object);
-            else { client->unlinkMemory(object); retainMemory(object, "engine retirement unconfirmed"); }
+            if ((safe & (1ULL << i)) || object->console) {
+                client->releaseMemory(object);
+            } else {
+                client->unlinkMemory(object);
+                batch.objects[held++] = object;
+            }
         }
+        if (held) retainMemory(batch.objects, held, "engine retirement unconfirmed");
     }
 }
 
 bool
-PIEGfxController::retireRetainedMemory(void)
+PIEGfxController::retireRetainedMemory(PIEGfxScanoutBatch::Observation *shared)
 {
 	if (fRetainedMemory == NULL) {
 		return true;
 	}
 	retain();
+	PIEGfxScanoutBatch::Observation observation = {};
 	uint32_t count = fRetainedCount;
 	PIEGfxMemoryObject **link = &fRetainedMemory;
 	while (*link != NULL) {
 		PIEGfxScanoutBatch batch = {};
+		batch.observation = shared != NULL ? shared : &observation;
 		for (PIEGfxMemoryObject *object = *link;
 		    object != NULL && batch.count < kPIEGfxMaxReleaseMemoryBatch; object = object->next) {
 			batch.objects[batch.count++] = object;
@@ -1150,11 +1207,11 @@ PIEGfxController::armRetainedRetry(uint32_t delayMS)
 }
 
 void
-PIEGfxController::retryRetainedMemory(const char *event, bool reset)
+PIEGfxController::retryRetainedMemory(const char *event, bool reset, PIEGfxScanoutBatch::Observation *shared)
 {
 	uint32_t count = fRetainedCount;
 	uint64_t bytes = fRetainedBytes;
-	bool empty = retireRetainedMemory();
+	bool empty = retireRetainedMemory(shared);
 	bool freed = fRetainedCount != count;
 	if (freed) {
 		IOLog("PIEGfx: retained %.8s freed %u/%llu left %u/%llu\n", event, count - fRetainedCount,

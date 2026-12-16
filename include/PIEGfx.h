@@ -211,7 +211,7 @@
 #define kPIEGfxQueueEntries             256U
 #define kPIEGfxMaxRegisterCount         64U
 #define kPIEGfxClientMemoryLimit        (256ULL * 1024ULL * 1024ULL)
-#define kPIEGfxMaxMemoryObjects         1024U
+#define kPIEGfxMaxMemoryObjects         16384U
 #define kPIEGfxMaxReleaseMemoryBatch    64U
 #define kPIEGfxMaxSegmentsPerCall       128U
 #define kPIEGfxMaxConsoleChannels       3U

@@ -320,7 +320,7 @@ PIEGfxUserClient::checkMemoryLimit(uint64_t length) const
 {
 	if (length == 0 || length > kPIEGfxClientMemoryLimit ||
 	    fMemoryBytes > kPIEGfxClientMemoryLimit - length ||
-	    fMemoryCount >= kPIEGfxMaxMemoryObjects ||
+	    fHandles.count >= kPIEGfxMaxMemoryObjects ||
 	    fNextMemoryHandle >= UINT32_MAX - kPIEGfxBufferBase) {
 		return kIOReturnNoResources;
 	}
@@ -404,31 +404,92 @@ PIEGfxUserClient::validateV3DMemory(const MemoryObject *object) const
 	return kIOReturnSuccess;
 }
 
+bool
+PIEGfxUserClient::indexSurface(MemoryObject *object)
+{
+	PIEGfxIndex<PIEGfxSurfaceGroup> &surfaces = fController->fSurfaces;
+	PIEGfxSurfaceGroup *group = surfaces.find((uintptr_t)object->surface);
+	if (group == NULL) {
+		group = IONewZero(PIEGfxSurfaceGroup, 1);
+		if (group == NULL) {
+			return false;
+		}
+		if (!surfaces.reserve(1)) {
+			IODelete(group, PIEGfxSurfaceGroup, 1);
+			return false;
+		}
+		group->surface = object->surface;
+		group->index = &surfaces;
+		surfaces.insert(group);
+	}
+	group->references++;
+	group->engines |= 1U << object->info.target;
+	object->group = group;
+	return true;
+}
+
+bool
+PIEGfxUserClient::indexV3DPages(MemoryObject *object)
+{
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < object->info.segmentCount; i++) {
+		const PIEGfxSegment &segment = object->segments[i];
+		count += (segment.busAddress + segment.length - 1) / kPIEGfxMappingPageSize -
+		    segment.busAddress / kPIEGfxMappingPageSize + 1;
+	}
+	PIEGfxV3DPage *pages = IONew(PIEGfxV3DPage, count);
+	if (pages == NULL) {
+		return false;
+	}
+	if (!fV3DPages.reserve(count)) {
+		IODelete(pages, PIEGfxV3DPage, count);
+		return false;
+	}
+	object->pages = pages;
+	object->pageCount = count;
+	for (uint32_t i = 0; i < object->info.segmentCount; i++) {
+		const PIEGfxSegment &segment = object->segments[i];
+		uint32_t last = (segment.busAddress + segment.length - 1) / kPIEGfxMappingPageSize;
+		for (uint32_t page = segment.busAddress / kPIEGfxMappingPageSize; page <= last; page++) {
+			pages->page = page;
+			pages->object = object;
+			fV3DPages.insert(pages++);
+		}
+	}
+	return true;
+}
+
 void
+PIEGfxUserClient::removeV3DPages(MemoryObject *object)
+{
+	if (object->pages != NULL) {
+		for (uint32_t i = 0; i < object->pageCount; i++) {
+			fV3DPages.remove(&object->pages[i]);
+		}
+		IODelete(object->pages, PIEGfxV3DPage, object->pageCount);
+		object->pages = NULL;
+		object->pageCount = 0;
+	}
+}
+
+IOReturn
 PIEGfxUserClient::publishMemory(MemoryObject *object)
 {
-    object->engines |= 1U << object->info.target;
-    if (object->surface != NULL) {
-        for (PIEGfxUserClient *client = fController->fClients; client; client = client->fNextClient) {
-            for (MemoryObject *other = client->fMemoryObjects; other; other = other->next) {
-                if (other->surface == object->surface) object->engines |= other->engines;
-            }
-        }
-        for (MemoryObject *other = fController->fRetainedMemory; other; other = other->next)
-            if (other->surface == object->surface) object->engines |= other->engines;
-        for (PIEGfxUserClient *client = fController->fClients; client; client = client->fNextClient)
-            for (MemoryObject *other = client->fMemoryObjects; other; other = other->next)
-                if (other->surface == object->surface) other->engines |= object->engines;
-        for (MemoryObject *other = fController->fRetainedMemory; other; other = other->next)
-            if (other->surface == object->surface) other->engines |= object->engines;
-    }
+	if (!fHandles.reserve(1)) {
+		return kIOReturnNoMemory;
+	}
+	if ((object->info.target == kPIEGfxTargetV3D && !indexV3DPages(object)) ||
+	    (object->surface != NULL && !indexSurface(object))) {
+		removeV3DPages(object);
+		fHandles.trim();
+		return kIOReturnNoMemory;
+	}
 	object->info.version = kPIEGfxABIVersion;
 	object->info.size = sizeof(object->info);
 	object->info.handle = ++fNextMemoryHandle;
-	object->next = fMemoryObjects;
-	fMemoryObjects = object;
+	fHandles.insert(object);
 	fMemoryBytes += object->info.length;
-	fMemoryCount++;
+	return kIOReturnSuccess;
 }
 
 IOReturn
@@ -447,7 +508,11 @@ PIEGfxUserClient::allocateBuffer(IOExternalMethodArguments *args)
         if (cache >= sizeof(policies) / sizeof(policies[0])) { destroyMemory(object); return kIOReturnUnsupported; }
         object->info.cachePolicy = policies[cache];
     }
-	publishMemory(object);
+	result = publishMemory(object);
+	if (result != kIOReturnSuccess) {
+		destroyMemory(object);
+		return result;
+	}
 	memcpy(args->structureOutput, &object->info, sizeof(object->info));
 	return kIOReturnSuccess;
 }
@@ -628,7 +693,11 @@ PIEGfxUserClient::importSurface(IOExternalMethodArguments *args)
         if (cache >= sizeof(policies) / sizeof(policies[0])) { destroyMemory(object); return kIOReturnUnsupported; }
         object->info.cachePolicy = policies[cache];
     }
-	publishMemory(object);
+	result = publishMemory(object);
+	if (result != kIOReturnSuccess) {
+		destroyMemory(object);
+		return result;
+	}
 	memcpy(args->structureOutput, &object->info, sizeof(object->info));
 	return kIOReturnSuccess;
 }
@@ -636,12 +705,7 @@ PIEGfxUserClient::importSurface(IOExternalMethodArguments *args)
 PIEGfxUserClient::MemoryObject *
 PIEGfxUserClient::findMemory(uint32_t handle) const
 {
-	for (MemoryObject *object = fMemoryObjects; object != NULL; object = object->next) {
-		if (object->info.handle == handle) {
-			return object;
-		}
-	}
-	return NULL;
+	return fHandles.find(handle);
 }
 
 IOReturn
@@ -827,8 +891,10 @@ PIEGfxController::v3dAddressOwned(uint64_t bus, uint64_t length) const
 	if (dmaRanges(fV3DNode, &ranges) != kIOReturnSuccess) {
 		return false;
 	}
-	for (PIEGfxMemoryObject *object = fGPUClient->fMemoryObjects; object != NULL; object = object->next) {
-		if (object->backing == NULL) {
+	uint32_t page = bus / kPIEGfxMappingPageSize;
+	for (PIEGfxV3DPage *entry = fGPUClient->fV3DPages.find(page); entry != NULL; entry = entry->hashNext) {
+		PIEGfxMemoryObject *object = entry->object;
+		if (entry->page != page || object->backing == NULL || object->info.length < length) {
 			continue;
 		}
 		uint64_t wanted = bus;
@@ -910,6 +976,36 @@ PIEGfxController::v3dPageReferences(PIEGfxMemoryObject *object, uint64_t bus,
 }
 
 void
+PIEGfxUserClient::consolidateDisplayImports(void)
+{
+	MemoryObject **link = &fClosingMemory;
+	while (*link != NULL && ((*link)->engineMask() & kPIEGfxDisplayEngines) != 0) {
+		MemoryObject *object = *link;
+		PIEGfxSurfaceGroup *group = object->group;
+		if (group != NULL && group->references > 1 && object->surfaceInUse && object->backing != NULL &&
+		    object->segments != NULL && object->info.segmentCount != 0) {
+			MemoryObject *first = group->closing;
+			if (first == NULL) {
+				group->closing = object;
+			} else if (first->backing == object->backing && first->info.target == object->info.target &&
+			    first->info.length == object->info.length && first->info.segmentCount == object->info.segmentCount &&
+			    memcmp(first->segments, object->segments, sizeof(PIEGfxSegment) * object->info.segmentCount) == 0) {
+				*link = object->next;
+				releaseMemory(object);
+				continue;
+			}
+		}
+		link = &object->next;
+	}
+	MemoryObject *gpuOnly = *link;
+	for (MemoryObject *object = fClosingMemory; object != gpuOnly; object = object->next) {
+		if (object->group != NULL) {
+			object->group->closing = NULL;
+		}
+	}
+}
+
+void
 PIEGfxUserClient::releaseMemory(MemoryObject *object)
 {
 	unlinkMemory(object);
@@ -920,21 +1016,25 @@ PIEGfxUserClient::releaseMemory(MemoryObject *object)
 void
 PIEGfxUserClient::unlinkMemory(MemoryObject *object)
 {
-	MemoryObject **link = &fMemoryObjects;
-	while (*link != object) {
-		link = &(*link)->next;
+	fHandles.remove(object);
+	removeV3DPages(object);
+	if (fClosingMemory == object) {
+		fClosingMemory = object->next;
 	}
-	*link = object->next;
 	if (object->info.handle == fConsoleHandle) {
 		fConsoleHandle = 0;
 	}
 	fMemoryBytes -= object->info.length;
-	fMemoryCount--;
 }
 
 void
 PIEGfxUserClient::destroyMemory(MemoryObject *object)
 {
+	PIEGfxSurfaceGroup *group = object->group;
+	if (group != NULL && --group->references == 0) {
+		group->index->remove(group);
+		IODelete(group, PIEGfxSurfaceGroup, 1);
+	}
 	if (object->memory != NULL) {
 		object->memory->revoke();
 	}

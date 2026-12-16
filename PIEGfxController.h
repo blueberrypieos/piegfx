@@ -6,6 +6,7 @@
 #ifndef _PIEGFX_CONTROLLER_H_
 #define _PIEGFX_CONTROLLER_H_
 
+#include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOWorkLoop.h>
@@ -107,22 +108,57 @@ private:
 	OSObject *fBackingOwner;
 };
 
-struct PIEGfxMemoryObject {
-	PIEGfxMemoryObject *next;
-	PIEGfxMemoryInfo info;
-	PIEGfxSegment *segments;
-	IOMemoryDescriptor *backing;
-	IOSurface *surface;
-	PIEGfxBuffer *buffer;
-	PIEGfxMemory *memory;
-	bool surfaceInUse;
-	bool console;
-	uint32_t engines;
-	bool quarantined;
-	uint8_t busyCause;
-};
+#include "PIEGfxMemoryIndex.h"
 
 struct PIEGfxScanoutBatch {
+	struct Observation {
+		PIEGfxSegment local[32];
+		PIEGfxSegment *spans = local;
+		uint32_t capacity = sizeof(local) / sizeof(local[0]);
+		uint32_t count = 0;
+		bool attempted = false;
+		bool valid = false;
+
+		Observation() = default;
+		Observation(const Observation &) = delete;
+		Observation &operator=(const Observation &) = delete;
+
+		~Observation()
+		{
+			if (spans != local) {
+				IODelete(spans, PIEGfxSegment, capacity);
+			}
+		}
+
+		bool record(uint64_t bus, uint64_t length, bool allowGrowth = false)
+		{
+			for (uint32_t i = 0; i < count; i++) {
+				if (spans[i].busAddress == bus && spans[i].length == length) {
+					return true;
+				}
+			}
+			if (count == capacity) {
+				if (!allowGrowth || capacity > UINT32_MAX / 2) {
+					return false;
+				}
+				PIEGfxSegment *expanded = IONew(PIEGfxSegment, capacity * 2);
+				if (expanded == NULL) {
+					return false;
+				}
+				for (uint32_t i = 0; i < count; i++) {
+					expanded[i] = spans[i];
+				}
+				if (spans != local) {
+					IODelete(spans, PIEGfxSegment, capacity);
+				}
+				spans = expanded;
+				capacity *= 2;
+			}
+			spans[count++] = {bus, length};
+			return true;
+		}
+	};
+	Observation *observation;
 	PIEGfxMemoryObject *objects[kPIEGfxMaxReleaseMemoryBatch];
 	uint64_t references[kPIEGfxMaxConsoleChannels];
 	uint32_t count;
@@ -312,6 +348,7 @@ private:
 	PIEGfxUserClient *fClients;
 	PIEGfxUserClient *fGPUClient;
 	PIEGfxUserClient *fDisplayClient;
+	PIEGfxIndex<PIEGfxSurfaceGroup> fSurfaces;
 	PIEGfxMemoryObject *fRetainedMemory;
 	Region *fRegions;
 	Interrupt *fInterrupts;
@@ -456,7 +493,7 @@ private:
 	bool maliRegistersAccessible(const Region &region) const;
 	void revokeMaliMappings(void);
 	bool maliMemoryReferences(PIEGfxMemoryObject *object, PIEGfxScanoutFailure *failure) const;
-	bool maliSpaceReferences(PIEGfxMemoryObject *object, uint32_t spaces, uint32_t *flushed,
+	bool maliSpaceReferences(PIEGfxMemoryObject *object, uint32_t spaces, uint32_t *flushed, uint32_t *failed,
 	    PIEGfxScanoutFailure *failure);
 	uint32_t maliExtensions(void) const
 	{
@@ -593,7 +630,8 @@ private:
 	    PIEGfxScanoutFailure *failure = NULL) const;
 	static bool hasClientMemory(PIEGfxMemoryObject *objects, bool single);
 	bool listReferences(const uint32_t *words, uint32_t count,
-	    PIEGfxMemoryObject *objects, bool single, PIEGfxScanoutFailure *failure = NULL) const;
+	    PIEGfxMemoryObject *objects, bool single, PIEGfxScanoutFailure *failure = NULL,
+	    PIEGfxScanoutBatch::Observation *observation = NULL) const;
 	PIEGfxHVSListStatus captureList(ConsoleChannel *channel, uint32_t listWords,
 	    PIEGfxHVSListCapture *capture) const;
 	bool liveListReferences(uint32_t head, uint32_t listWords,
@@ -609,18 +647,19 @@ private:
 	    PIEGfxScanoutFailure *failure = NULL, PIEGfxScanoutBatch *batch = NULL) const;
 	bool retireScanout(PIEGfxMemoryObject *objects, bool single, bool stop,
 	    PIEGfxScanoutFailure *failure = NULL);
+	uint64_t unreferencedBuffers(const PIEGfxScanoutBatch *batch) const;
 	uint64_t retireScanoutBatch(PIEGfxScanoutBatch *batch);
 	bool retireConsoleBuffer(bool stop, PIEGfxScanoutFailure *failure = NULL);
-	void retainMemory(PIEGfxMemoryObject *object, const char *reason);
+	void retainMemory(PIEGfxMemoryObject **objects, uint32_t count, const char *reason);
     uint64_t retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFailure *failure = NULL);
-    void cleanupMemory(PIEGfxUserClient *client);
-    bool retireRetainedMemory(void);
+	void cleanupMemory(PIEGfxUserClient *client, PIEGfxScanoutBatch::Observation *shared);
+	bool retireRetainedMemory(PIEGfxScanoutBatch::Observation *shared = NULL);
 	void releaseRetainedMemory(void);
 	void publishRetainedMemory(void);
 	void retainedEvent(uint32_t delayMS);
 	void retainedCommit(uint32_t delayMS = kPIEGfxRetainedCommitMS);
 	void armRetainedRetry(uint32_t delayMS);
-	void retryRetainedMemory(const char *event, bool reset);
+	void retryRetainedMemory(const char *event, bool reset, PIEGfxScanoutBatch::Observation *shared = NULL);
 	void retainedRetry(void);
 	static void retainedTimerFired(OSObject *owner, IOTimerEventSource *sender);
 	IOReturn consoleShown(IOExternalMethodArguments *args, PIEGfxScanoutFailure *failure);
@@ -724,9 +763,10 @@ private:
 	bool fRegistered;
 	PIEGfxUserClient *fNextClient;
 	bool fGPUAccess;
-	MemoryObject *fMemoryObjects;
+	PIEGfxIndex<MemoryObject> fHandles;
+	PIEGfxIndex<PIEGfxV3DPage> fV3DPages;
+	MemoryObject *fClosingMemory;
 	uint64_t fMemoryBytes;
-	uint32_t fMemoryCount;
 	uint32_t fNextMemoryHandle;
 	uint32_t fConsoleHandle;
 	uint32_t fExtensions;
@@ -754,9 +794,13 @@ private:
 	IOReturn collectSegments(MemoryObject *object, IORegistryEntry *target);
 	IOReturn validateV3DMemory(const MemoryObject *object) const;
 	IOReturn validateDE33Memory(const MemoryObject *object) const;
-	void publishMemory(MemoryObject *object);
+	IOReturn publishMemory(MemoryObject *object);
+	bool indexSurface(MemoryObject *object);
+	bool indexV3DPages(MemoryObject *object);
+	void removeV3DPages(MemoryObject *object);
 	MemoryObject *findMemory(uint32_t handle) const;
 	void releaseMemory(MemoryObject *object);
+	void consolidateDisplayImports(void);
 	void unlinkMemory(MemoryObject *object);
 	static void destroyMemory(MemoryObject *object);
 #define PIEGFX_DECLARE(name, roles, si, in, so, out) \

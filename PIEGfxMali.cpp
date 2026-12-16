@@ -227,7 +227,7 @@ void PIEGfxController::revokeMaliMappings(void)
 }
 bool PIEGfxController::maliMemoryReferences(PIEGfxMemoryObject *object,PIEGfxScanoutFailure *failure) const
 {
-    if (!(object->engines & (1U << kPIEGfxTargetMali))) return false;
+    if (!(object->engineMask() & (1U << kPIEGfxTargetMali))) return false;
     if (maliPowerState()==kPIEGfxOff && fMaliRetired) return false;
     failure->source="gpu"; failure->reason="mali-retirement"; failure->cause=kPIEGfxReleaseCauseMaliRetirement;
     if (maliPowerState()!=kPIEGfxOn || maliRead(fMaliMapping,0x1010)) return true;
@@ -265,9 +265,9 @@ static bool maliHoldsTable(const PIEGfxMemoryObject *object,uint64_t root)
     }
     return false;
 }
-bool PIEGfxController::maliSpaceReferences(PIEGfxMemoryObject *object,uint32_t spaces,uint32_t *flushed,PIEGfxScanoutFailure *failure)
+bool PIEGfxController::maliSpaceReferences(PIEGfxMemoryObject *object,uint32_t spaces,uint32_t *flushed,uint32_t *failed,PIEGfxScanoutFailure *failure)
 {
-    if (!(object->engines & (1U << kPIEGfxTargetMali))) return false;
+    if (!(object->engineMask() & (1U << kPIEGfxTargetMali))) return false;
     uint32_t power=maliPowerState();
     if (power==kPIEGfxOff && fMaliRetired) return false;
     failure->source="gpu"; failure->reason="mali-retirement"; failure->cause=kPIEGfxReleaseCauseMaliRetirement;
@@ -289,6 +289,7 @@ bool PIEGfxController::maliSpaceReferences(PIEGfxMemoryObject *object,uint32_t s
     failure->reason="mali-fault"; failure->cause=kPIEGfxReleaseCauseMaliFault;
     if ((faults|faults>>16)&wanted) return true;
     failure->reason="mali-flush"; failure->cause=kPIEGfxReleaseCauseMaliFlush;
+    if (wanted&*failed) return true;
     for (unsigned int i=0;i<16;i++) {
         if (!(wanted&(1U<<i))) continue;
         int status=maliFlushSpace(fMaliMapping,i);
@@ -298,7 +299,10 @@ bool PIEGfxController::maliSpaceReferences(PIEGfxMemoryObject *object,uint32_t s
             }
             __c11_atomic_store(&fMaliFaultPending, true, __ATOMIC_RELEASE);
         }
-        if (status!=0) return true;
+        if (status!=0) {
+            *failed|=1U<<i;
+            return true;
+        }
         *flushed|=1U<<i;
     }
     return false;

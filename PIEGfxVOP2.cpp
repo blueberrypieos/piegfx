@@ -221,8 +221,12 @@ uint64_t PIEGfxController::observeVOP2(PIEGfxScanoutBatch *batch)
             }
             uint64_t length = pitch * height;
             if (!length || bus + length > (1ULL << 32)) return 0;
-            for (uint32_t i = 0; batch && i < batch->count; i++)
-                if (memoryOverlaps(batch->objects[i], bus, length)) safe &= ~(1ULL << i);
+            if (batch && batch->observation) {
+                if (!batch->observation->record(bus, length)) return 0;
+            } else if (batch) {
+                for (uint32_t i = 0; i < batch->count; i++)
+                    if (memoryOverlaps(batch->objects[i], bus, length)) safe &= ~(1ULL << i);
+            }
             if (vop2Read(context, offset) != control || vop2Read(context, offset + addressOffset) != bus +
                 ((!cluster && (global & (1U << 31))) ? pitch * (height - 1U) : 0) ||
                 vop2Read(context, offset + pitchOffset) != pitchWord ||
@@ -368,6 +372,7 @@ PIEGfxController::vop2FrameInterrupt(bool registersHeld)
 		if (configPending) {
 			for (uint32_t vp = 0; vp < 3; vp++) fVOP2Frames[vp] = 0;
 			fVOP2Safe = UINT64_MAX;
+			if (fVOP2Batch && fVOP2Batch->observation) fVOP2Batch->observation->count = 0;
 			fVOP2ConfigFrames++;
 		} else {
 			fVOP2Safe &= observeVOP2(fVOP2Batch);
@@ -505,7 +510,15 @@ uint64_t PIEGfxController::retireVOP2Batch(PIEGfxScanoutBatch *batch)
 {
     if (!batch || !batch->count || batch->count > kPIEGfxMaxReleaseMemoryBatch) return 0;
     uint64_t safe = 0;
-    return waitVOP2(batch, &safe, fActiveMethod == kPIEGfxRetainedRetryMethod) ? safe : 0;
+    bool quick = fActiveMethod == kPIEGfxRetainedRetryMethod;
+    auto *observation = batch->observation;
+    if (!observation) return waitVOP2(batch, &safe, quick) ? safe : 0;
+    uint64_t all = UINT64_MAX >> (64U - batch->count);
+    if (!observation->attempted) {
+        observation->attempted = true;
+        observation->valid = waitVOP2(batch, &safe, quick) && safe == all;
+    }
+    return unreferencedBuffers(batch);
 }
 
 bool

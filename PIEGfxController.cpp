@@ -660,25 +660,31 @@ PIEGfxController::releaseClient(PIEGfxUserClient *client)
             if (fDE33Ready) restoreDE33();
             else if (fVOP2Ready) fVOP2Restored = restoreVOP2(true);
             else {
-                restored = recoverDisplay(false, client->fMemoryObjects);
+                restored = recoverDisplay(false, client->fClosingMemory);
                 if (!snapshotCoversRunning(restored) || !displaySnapshotRunning(restored)) restored = NULL;
-                invalidateUnsafeRecovery(client->fMemoryObjects);
+                invalidateUnsafeRecovery(client->fClosingMemory);
             }
         }
-        if (fTraceLogs) IOLog("PIEGfx: close role=%u phase=memory\n", client->fRole);
-        cleanupMemory(client);
+        PIEGfxScanoutBatch::Observation observation = {};
+        auto cleanup = [&] {
+            if (fTraceLogs) IOLog("PIEGfx: close role=%u phase=memory\n", client->fRole);
+            cleanupMemory(client, &observation);
+        };
+        bool afterRestore = client->fNativeAccess && fVOP2Ready;
+        if (!afterRestore) cleanup();
         if (client->fNativeAccess) {
             if (fTraceLogs) IOLog("PIEGfx: close role=%u phase=console\n", client->fRole);
             if (fVOP2Ready || fDE33Ready) pie_console_set_graphics(false);
             else restoreConsole(restored);
             result = restoreNative(restored);
-            retryRetainedMemory("console", true);
+            if (afterRestore) cleanup();
+            retryRetainedMemory("console", true, afterRestore ? &observation : NULL);
             if (result == kIOReturnSuccess && fSoC == kPIEGfxSoCRK3566) {
                 if (fTraceLogs) IOLog("PIEGfx: close role=%u phase=vo-off\n", client->fRole);
                 result = piegfxVOPowerOff(this, &fDisplayPowerHeld);
             }
         } else if (client->fRole != kPIEGfxRoleMetadata) {
-            retryRetainedMemory("close", true);
+            retryRetainedMemory("close", true, &observation);
         }
         client->fGPUAccess = false;
 

@@ -62,6 +62,9 @@ static inline const char *piegfx_selector_name(uint32_t selector)
     default: return "Unknown";
     }
 }
+enum {
+    kPIEGfxDisplayEngines = (1U << kPIEGfxTargetHVS) | (1U << kPIEGfxTargetVOP2) | (1U << kPIEGfxTargetDE33)
+};
 static inline int piegfx_display_target(uint32_t target)
 {
     return target == kPIEGfxTargetHVS || target == kPIEGfxTargetVOP2 || target == kPIEGfxTargetDE33;
