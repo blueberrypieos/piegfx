@@ -65,6 +65,7 @@ Each 16 KiB client page is then one bus-contiguous run.
 The pieces are one descriptor of separate allocations.
 Clients map each piece through its own buffer descriptor.
 Mali startup requires a nonzero fixed range from the managed clock interface.
+If the range query returns Busy, the next Mali query or power request retries preparation.
 Power and clock checks use that qualified rate.
 An invalid range leaves the GPU unavailable and returns a preparation error.
 The qualified fixed rates are 200 MHz on the RG353V, 198 MHz on the Miyoo Flip and 432 MHz on H700.
@@ -155,14 +156,15 @@ disables its lines and unmaps the Mali registers.
 Then it calls GPUSuspendAck with the sequence and 0, or 1 to refuse.
 PIEGfx waits 1.5 s for the answer.
 After a 0 it takes method ownership, revokes the Mali mappings and disables the Mali lines.
-It writes the three Mali interrupt masks to 0 and checks that no job slot or address space is active.
+PIEGfx checks that the held GPU domain is On before touching the Mali registers.
+A fault or a missing On state stops the Mali and refuses suspend.
+PIEGfx writes the three Mali interrupt masks to 0 and checks the job slots and address spaces for activity.
 It answers the kernel within 1.9 s. Any failure or timeout refuses the suspend.
 A GPU connection without the extension refuses it too.
 With no GPU connection PIEGfx checks the Mali alone.
 From the suspend event to the resume, GPUPower On and Reset answer Busy.
-A clock call that answers Busy is not a fault then, and neither is a power call that the kernel's Busy ends.
-The same holds once the kernel's GPU state reads suspended, before the suspend event arrives.
-A clock query that answers Busy then does not make the Mali power state Unknown.
+When clock validation returns Busy, PIEGfx reads the GPU domain once.
+A healthy On domain keeps the clock valid even if the kernel has already ended the suspend step.
 After the quiesce the Mali power state reads Unknown and GPUPower answers Busy, Off included.
 Mali mappings, register calls and EnableInterrupt return NotReady.
 AckInterrupt clears the pending event and enables nothing.
@@ -173,10 +175,11 @@ Storage the Mali used stays Busy, since no Mali register is read until the resum
 The resume event follows every suspend event and carries the same sequence.
 Flag kPIEGfxResumeReset means the GPU was power-cycled.
 Flag kPIEGfxResumeLost means the GPU faulted or its state is unknown.
-PIEGfx then revokes the mappings through the fault path and keeps the lines off.
+A lost resume is permanent. PIEGfx keeps the lines off and revokes the mappings
+as soon as active calls finish.
 Otherwise it enables the lines it disabled.
 A line with an event still pending stays masked until the client acks it.
-The client resets the GPU before it takes jobs again.
+After a successful resume the client resets the GPU before it takes jobs again.
 
 The display controller loses its registers in a system suspend.
 The kernel sets video port 1's mode again after the wake, but not the windows.
@@ -253,12 +256,16 @@ It must also serialize direct MMIO with ConsoleShown verification and restoratio
 ## Power and console recovery
 
 GPUPower takes a target device and On, Off or Reset.
-GPUPowerState takes a device and returns Off, On or Unknown.
+GPUPowerState takes a device and returns Off, On or Unknown on success.
+If the Mali domain is On and the clock check fails, GPUPowerState returns NotReady.
 Mali reports On only while its registers are accessible, and Off only once PIEGfx has retired it.
-A failed Mali operation blocks later Mali calls and retains Mali storage only if the GPU ran since PIEGfx powered it.
-A GPU that PowerOn powered but never brought up can still be turned off.
-A GPU that was already on and whose power domain refuses PowerOn turns into a preparation error.
-A later failure, such as a clock error after the domain was taken and released again, can be retried.
+The client can retry a power request after Busy from suspend or the supply vote if the domain stays healthy.
+A repeated PowerOn keeps live mappings when the domain is still On after Busy.
+A first acquisition refused with an inherited kernel reference becomes a preparation error.
+PIEGfx releases a newly acquired domain if clock setup fails and the domain remains healthy.
+If rollback faults the domain after Busy, GPUPower returns NotReady.
+A domain fault, a failed quiesce or a permanent power error on a running Mali
+masks the Mali interrupts and retains its storage.
 After a failed retirement the target loses Available and RetirementReady.
 Clock operations use Core, GPU, M2MC, PixelBVB and Display IDs.
 The Pi path translates those IDs to firmware clocks.

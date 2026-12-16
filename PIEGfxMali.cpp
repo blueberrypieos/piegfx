@@ -73,10 +73,19 @@ PIEGfxController::discoverMali(void)
 	fMaliRetired = maliGetPowerState(&state) == kIOReturnSuccess && state == kPIEGfxOff;
 	setProperty("PIEMaliPrepared", fMaliReady);
 	setProperty("PIEMaliHardwareValidated", false);
-	if (!fMaliReady && fMaliNode != NULL && fMaliProfileQualified) {
+	if (!fMaliReady && fMaliPrepareError != kIOReturnBusy && fMaliNode != NULL && fMaliProfileQualified) {
 		IOLog("PIEGfx: Mali preparation failed result=%#x\n", (uint32_t)fMaliPrepareError);
 	}
 	return true;
+}
+
+bool
+PIEGfxController::prepareMali(void)
+{
+	if (fMaliPrepareError == kIOReturnBusy && fMaliRate == 0) {
+		discoverMali();
+	}
+	return fMaliReady;
 }
 
 bool
@@ -86,15 +95,19 @@ PIEGfxController::maliReleaseSupported(void) const
 }
 
 IOReturn
-PIEGfxController::maliGetPowerState(uint32_t *state) const
+PIEGfxController::maliGetPowerState(uint32_t *state, bool *fault, bool *inherited) const
 {
 	*state = kPIEGfxUnknown;
+	if (fault) *fault = false;
+	if (inherited) *inherited = false;
 	if (!fMaliReady) {
 		return fMaliPrepareError != kIOReturnSuccess ? fMaliPrepareError : kIOReturnNotReady;
 	}
 	pie_rk_power_domain_info_t info = {};
 	bool faulted = false;
 	IOReturn result = piegfxGraphicsState(PIE_RK_PD_GPU, &info, &faulted);
+	if (fault) *fault = faulted;
+	if (inherited) *inherited = result == kIOReturnSuccess && info.kernel_references != 0;
 	if (faulted && !__c11_atomic_load(&fMaliFaultHandled, __ATOMIC_ACQUIRE)) {
 		__c11_atomic_store(&fMaliFaultPending, true, __ATOMIC_RELEASE);
 	}
@@ -107,7 +120,7 @@ PIEGfxController::maliGetPowerState(uint32_t *state) const
 }
 
 bool
-PIEGfxController::maliClockValid(void) const
+PIEGfxController::maliClockValid(bool *fault) const
 {
 	if (!fMaliDomainHeld || fMaliRate == 0) {
 		return false;
@@ -116,55 +129,59 @@ PIEGfxController::maliClockValid(void) const
 	clock.version = PIE_RK_GRAPHICS_VERSION;
 	clock.size = sizeof(clock);
 	IOReturn result = pie_rk_gpu_clock_get(&clock);
-	if (result == kIOReturnBusy && (__c11_atomic_load(&fGPUSuspendWindow, __ATOMIC_ACQUIRE) || gpuKernelSuspended())) {
-		return true;
+	uint32_t state;
+	if (result == kIOReturnBusy) {
+		return maliGetPowerState(&state, fault) == kIOReturnSuccess && state == kPIEGfxOn;
 	}
 	bool valid = result == kIOReturnSuccess &&
 	    clock.version == PIE_RK_GRAPHICS_VERSION && clock.size == sizeof(clock) &&
 	    clock.reserved == 0 && clock.minimum_hz == fMaliRate && clock.maximum_hz == fMaliRate && clock.step_hz == 0 &&
 	    (clock.flags & PIE_RK_CLOCK_CURRENT_KNOWN) != 0 && clock.current_hz == fMaliRate;
 	if (!valid) {
-		observeMaliFault();
+		maliGetPowerState(&state, fault);
 	}
 	return valid;
 }
 
 void
-PIEGfxController::observeMaliFault(void) const
-{
-	pie_rk_power_domain_info_t info = {};
-	bool faulted = false;
-	piegfxGraphicsState(PIE_RK_PD_GPU, &info, &faulted);
-	if (faulted && !__c11_atomic_load(&fMaliFaultHandled, __ATOMIC_ACQUIRE)) {
-		__c11_atomic_store(&fMaliFaultPending, true, __ATOMIC_RELEASE);
-	}
-}
-
-void
 PIEGfxController::drainMaliFaultMappings(void)
 {
-	bool fault = __c11_atomic_exchange(&fMaliFaultPending, false, __ATOMIC_ACQ_REL);
+	bool fault = __c11_atomic_exchange(&fMaliFaultPending, false, __ATOMIC_ACQ_REL) &&
+	    !__c11_atomic_exchange(&fMaliFaultHandled, true, __ATOMIC_ACQ_REL);
 	bool stuck = __c11_atomic_exchange(&fMaliStuckPending, false, __ATOMIC_ACQ_REL);
-	if (stuck || (fault && !__c11_atomic_exchange(&fMaliFaultHandled, true, __ATOMIC_ACQ_REL))) {
+	if (fault && !fMaliRetirementFailed) {
+		maskMaliInterrupts(true);
+	}
+	if (stuck || fault) {
 		revokeMaliMappings();
 	}
 }
 
 uint32_t
-PIEGfxController::maliPowerState(void) const
+PIEGfxController::maliPowerState(IOReturn *status) const
 {
-	if (__c11_atomic_load(&fMaliRetiring, __ATOMIC_ACQUIRE) || !fMaliReady || fMaliRetirementFailed ||
-	    __c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE)) {
+	if (status == NULL && (!fMaliReady || __c11_atomic_load(&fMaliRetiring, __ATOMIC_ACQUIRE) ||
+	    __c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE))) {
 		return kPIEGfxUnknown;
 	}
-	uint32_t state = kPIEGfxUnknown;
-	if (maliGetPowerState(&state) != kIOReturnSuccess) {
+	uint32_t state;
+	IOReturn result = maliGetPowerState(&state);
+	if (status) *status = result;
+	if (result != kIOReturnSuccess || fMaliRetirementFailed ||
+	    __c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE)) {
 		return kPIEGfxUnknown;
 	}
 	if (state == kPIEGfxOff) {
 		return !fMaliDomainHeld && fMaliRetired ? kPIEGfxOff : kPIEGfxUnknown;
 	}
-	return state == kPIEGfxOn && fMaliPowered && maliClockValid() ? kPIEGfxOn : kPIEGfxUnknown;
+	if (state != kPIEGfxOn || !fMaliPowered) {
+		return kPIEGfxUnknown;
+	}
+	if (!maliClockValid()) {
+		if (status) *status = kIOReturnNotReady;
+		return kPIEGfxUnknown;
+	}
+	return kPIEGfxOn;
 }
 
 bool
@@ -176,12 +193,15 @@ PIEGfxController::maliRegistersAccessible(const Region &region) const
 IOReturn
 PIEGfxController::maliClockMethod(uint32_t selector, IOExternalMethodArguments *args)
 {
-	if (!fMaliReady) {
+	if (!prepareMali()) {
 		return fMaliPrepareError != kIOReturnSuccess ? fMaliPrepareError : kIOReturnNotReady;
 	}
 	auto finish = [this](IOReturn result) {
 		if (result != kIOReturnSuccess) {
-			observeMaliFault();
+			uint32_t state;
+			bool faulted;
+			maliGetPowerState(&state, &faulted);
+			if (faulted) result = kIOReturnNotReady;
 			drainMaliFaultMappings();
 		}
 		return result;
@@ -193,7 +213,8 @@ PIEGfxController::maliClockMethod(uint32_t selector, IOExternalMethodArguments *
 	}
 	if (selector == kPIEGfxClockSet) {
 		if (!fMaliDomainHeld || maliPowerState() != kPIEGfxOn) {
-			return finish(kIOReturnNotReady);
+			drainMaliFaultMappings();
+			return kIOReturnNotReady;
 		}
 		return finish(pie_rk_gpu_clock_set(this, args->scalarInput[1]));
 	}
@@ -293,11 +314,8 @@ bool PIEGfxController::maliSpaceReferences(PIEGfxMemoryObject *object,uint32_t s
     for (unsigned int i=0;i<16;i++) {
         if (!(wanted&(1U<<i))) continue;
         int status=maliFlushSpace(fMaliMapping,i);
-        if (status<0) {
-            if (!__c11_atomic_exchange(&fMaliStuckPending, true, __ATOMIC_ACQ_REL)) {
-                IOLog("PIEGfx: Mali address space %u stayed active\n", i);
-            }
-            __c11_atomic_store(&fMaliFaultPending, true, __ATOMIC_RELEASE);
+        if (status<0 && !__c11_atomic_exchange(&fMaliStuckPending, true, __ATOMIC_ACQ_REL)) {
+            IOLog("PIEGfx: Mali address space %u stayed active\n", i);
         }
         if (status!=0) {
             *failed|=1U<<i;
@@ -333,6 +351,30 @@ PIEGfxController::maliQuiesce(void)
 }
 
 IOReturn
+PIEGfxController::maskMaliInterrupts(bool failed)
+{
+	__c11_atomic_store(&fMaliRetiring, true, __ATOMIC_RELEASE);
+	return interruptGated(^IOReturn {
+		if (failed) {
+			fMaliRetirementFailed = true;
+		}
+		for (uint32_t i = 0; i < fInterruptCount; i++) {
+			Interrupt &line = fInterrupts[i];
+			if (line.node != fMaliNode) {
+				continue;
+			}
+			__c11_atomic_store(&line.enabled, false, __ATOMIC_RELEASE);
+			line.suspendEnabled = false;
+			IOFilterInterruptEventSource *source = __c11_atomic_load(&line.source, __ATOMIC_ACQUIRE);
+			if (source != NULL) {
+				source->disable();
+			}
+		}
+		return kIOReturnSuccess;
+	});
+}
+
+IOReturn
 PIEGfxController::maliPowerMethod(uint32_t operation)
 {
 	if (operation > kPIEGfxPowerReset) {
@@ -345,35 +387,31 @@ PIEGfxController::maliPowerMethod(uint32_t operation)
 	if (operation != kPIEGfxPowerOn) {
 		revokeMaliMappings();
 	}
-	if (!fMaliReady || fMaliRetirementFailed) {
+	if (!prepareMali() || fMaliRetirementFailed) {
 		revokeMaliMappings();
 		return fMaliPrepareError != kIOReturnSuccess ? fMaliPrepareError : kIOReturnNotReady;
 	}
 	IOLockLock(fRegisterLock);
-	uint32_t state = kPIEGfxUnknown;
-	IOReturn result = maliGetPowerState(&state);
-	bool acquired = false, refused = false, kernelBusy = false;
+	uint32_t state;
+	bool faulted, acquired = false, refused = false, quiesceFailed = false;
+	IOReturn result = maliGetPowerState(&state, &faulted);
 	if (result == kIOReturnSuccess && operation == kPIEGfxPowerOn) {
 		if (!fMaliDomainHeld) {
-			bool inherited = !fMaliRetired && state == kPIEGfxOn;
 			__c11_atomic_store(&fMaliRetiring, true, __ATOMIC_RELEASE);
 			result = pie_rk_power_domain_on(PIE_RK_PD_GPU, this);
-			kernelBusy |= result == kIOReturnBusy;
 			if (result == kIOReturnSuccess) {
 				fMaliDomainHeld = true;
 				fMaliRetired = false;
 				acquired = true;
 			} else {
-				refused = inherited;
+				refused = true;
 			}
 		}
 		if (result == kIOReturnSuccess) {
 			result = pie_rk_gpu_clock_set(this, fMaliRate);
-			kernelBusy |= result == kIOReturnBusy;
-			uint32_t state = kPIEGfxUnknown;
 			if (result == kIOReturnSuccess) {
-				result = maliGetPowerState(&state);
-				if (result == kIOReturnSuccess && (state != kPIEGfxOn || !maliClockValid())) {
+				result = maliGetPowerState(&state, &faulted);
+				if (result == kIOReturnSuccess && (state != kPIEGfxOn || !maliClockValid(&faulted))) {
 					result = kIOReturnNotReady;
 				}
 			}
@@ -381,37 +419,17 @@ PIEGfxController::maliPowerMethod(uint32_t operation)
 				fMaliPowered = true;
 			}
 		}
-		if (result != kIOReturnSuccess && acquired) {
-			uint32_t current = kPIEGfxUnknown;
-			if (maliGetPowerState(&current) == kIOReturnSuccess && current == kPIEGfxOn &&
-			    pie_rk_power_domain_off(PIE_RK_PD_GPU, this, PIE_RK_POWER_QUIESCED) == kIOReturnSuccess) {
-				fMaliDomainHeld = fMaliPowered = false;
-				fMaliRetired = true;
-			}
-		}
 	} else if (result == kIOReturnSuccess && !fMaliDomainHeld) {
-		uint32_t state = kPIEGfxUnknown;
-		result = maliGetPowerState(&state);
-		if (result == kIOReturnSuccess && (operation != kPIEGfxPowerOff || state != kPIEGfxOff || !fMaliRetired)) {
+		if (operation != kPIEGfxPowerOff || state != kPIEGfxOff || !fMaliRetired) {
 			result = kIOReturnNotReady;
 		}
 	} else if (result == kIOReturnSuccess) {
-		bool on = maliPowerState() == kPIEGfxOn;
-		__c11_atomic_store(&fMaliRetiring, true, __ATOMIC_RELEASE);
-		result = interruptGated(^IOReturn {
-			for (uint32_t i = 0; i < fInterruptCount; i++) {
-				if (fInterrupts[i].node == fMaliNode) {
-					__c11_atomic_store(&fInterrupts[i].enabled, false, __ATOMIC_RELEASE);
-					IOFilterInterruptEventSource *source = __c11_atomic_load(&fInterrupts[i].source, __ATOMIC_ACQUIRE);
-					if (source != NULL) {
-						source->disable();
-					}
-				}
-			}
-			return kIOReturnSuccess;
-		});
-		if (result == kIOReturnSuccess) {
-			result = on ? maliQuiesce() : !fMaliPowered && operation == kPIEGfxPowerOff ? kIOReturnSuccess : kIOReturnNotReady;
+		result = maskMaliInterrupts(false);
+		if (result == kIOReturnSuccess && fMaliPowered) {
+			result = state == kPIEGfxOn && maliClockValid() ? maliQuiesce() : kIOReturnNotReady;
+			quiesceFailed = result != kIOReturnSuccess;
+		} else if (result == kIOReturnSuccess && operation != kPIEGfxPowerOff) {
+			result = kIOReturnNotReady;
 		}
 		if (result == kIOReturnSuccess && operation == kPIEGfxPowerOff) {
 			result = pie_rk_power_domain_off(PIE_RK_PD_GPU, this, PIE_RK_POWER_QUIESCED);
@@ -421,20 +439,35 @@ PIEGfxController::maliPowerMethod(uint32_t operation)
 			}
 		} else if (result == kIOReturnSuccess) {
 			result = pie_rk_gpu_clock_set(this, fMaliRate);
-			kernelBusy |= result == kIOReturnBusy;
 			if (result == kIOReturnSuccess && !maliClockValid()) {
 				result = kIOReturnNotReady;
 			}
 		}
 	}
-	bool transient = result == kIOReturnBusy && kernelBusy &&
-	    (__c11_atomic_load(&fGPUSuspendWindow, __ATOMIC_ACQUIRE) || gpuKernelSuspended());
 	if (result != kIOReturnSuccess) {
-		revokeMaliMappings();
-		if (!transient) {
-			fMaliRetirementFailed = fMaliPowered;
+		bool inherited = false;
+		bool failed = fMaliPowered && (result != kIOReturnBusy || quiesceFailed);
+		if (!failed && !faulted) {
+			IOReturn current = maliGetPowerState(&state, &faulted, &inherited);
+			if (acquired && current == kIOReturnSuccess && state == kPIEGfxOn) {
+				if (pie_rk_power_domain_off(PIE_RK_PD_GPU, this, PIE_RK_POWER_QUIESCED) == kIOReturnSuccess) {
+					fMaliDomainHeld = fMaliPowered = false;
+					fMaliRetired = true;
+				} else {
+					maliGetPowerState(&state, &faulted);
+				}
+			}
 		}
-		if (refused && !transient) {
+		if (faulted && result == kIOReturnBusy) {
+			result = kIOReturnNotReady;
+		}
+		if (failed || faulted) {
+			maskMaliInterrupts(true);
+		}
+		if (operation == kPIEGfxPowerOn && (result != kIOReturnBusy || !fMaliPowered || state != kPIEGfxOn)) {
+			revokeMaliMappings();
+		}
+		if (refused && inherited) {
 			fMaliPrepareError = result;
 			fMaliReady = false;
 		}
@@ -466,14 +499,6 @@ PIEGfxController::releaseMali(void)
 		return;
 	}
 	OSSafeReleaseNULL(fMaliMapping);
-}
-
-bool
-PIEGfxController::gpuKernelSuspended(void) const
-{
-	pie_rk_power_domain_info_t info = {};
-	return piegfxGraphicsState(PIE_RK_PD_GPU, &info) == kIOReturnSuccess && info.state == PIE_RK_POWER_ON &&
-	    (info.flags & PIE_RK_POWER_SUSPENDED) != 0;
 }
 
 IOReturn
@@ -568,10 +593,17 @@ PIEGfxController::gpuSuspendQuiesce(uint64_t deadline)
 		return kIOReturnSuccess;
 	});
 	if (result == kIOReturnSuccess && fMaliRetirementFailed) {
-		result = kIOReturnBusy;
+		result = fMaliFaultHandled ? kIOReturnNotReady : kIOReturnBusy;
 	} else if (result == kIOReturnSuccess && fMaliDomainHeld && !fMaliPowered) {
 		result = kIOReturnBusy;
 	} else if (result == kIOReturnSuccess && fMaliDomainHeld) {
+		uint32_t state;
+		if (maliGetPowerState(&state) != kIOReturnSuccess || state != kPIEGfxOn) {
+			maskMaliInterrupts(true);
+			result = kIOReturnNotReady;
+		}
+	}
+	if (result == kIOReturnSuccess && fMaliDomainHeld) {
 		maliWrite(fMaliMapping, 0x28, 0);
 		maliWrite(fMaliMapping, 0x1008, 0);
 		maliWrite(fMaliMapping, 0x2008, 0);
@@ -596,8 +628,8 @@ PIEGfxController::gpuSuspend(void)
 	uint64_t start = mach_absolute_time(), ackSpan = 0, span = 0, elapsed = 0;
 	nanoseconds_to_absolutetime(kPIEGfxGPUSuspendAckMS * 1000000ULL, &ackSpan);
 	nanoseconds_to_absolutetime(kPIEGfxGPUSuspendMS * 1000000ULL, &span);
-	__c11_atomic_store(&fGPUSuspendWindow, true, __ATOMIC_RELEASE);
 	IOLockLock(fGPUSuspendLock);
+	__c11_atomic_store(&fGPUSuspendWindow, true, __ATOMIC_RELEASE);
 	uint64_t sequence = ++fGPUSuspendSequence;
 	fGPUSuspendAnswer = kPIEGfxGPUSuspendWaiting;
 	IOLockUnlock(fGPUSuspendLock);
@@ -652,18 +684,21 @@ PIEGfxController::gpuResume(bool reset)
 	bool lost = false, quiesced = __c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE);
 	IOLockLock(fRegisterLock);
 	if (fMaliDomainHeld) {
-		pie_rk_power_domain_info_t info = {};
-		bool faulted = false;
-		IOReturn state = piegfxGraphicsState(PIE_RK_PD_GPU, &info, &faulted);
-		lost = state != kIOReturnSuccess || faulted || info.state != PIE_RK_POWER_ON;
-		if (faulted && !__c11_atomic_load(&fMaliFaultHandled, __ATOMIC_ACQUIRE)) {
+		uint32_t state;
+		lost = maliGetPowerState(&state) != kIOReturnSuccess || state != kPIEGfxOn;
+		if (lost && !__c11_atomic_load(&fMaliFaultHandled, __ATOMIC_ACQUIRE)) {
 			__c11_atomic_store(&fMaliFaultPending, true, __ATOMIC_RELEASE);
-		} else if (lost) {
-			__c11_atomic_store(&fMaliStuckPending, true, __ATOMIC_RELEASE);
 		}
 	}
 	IOLockUnlock(fRegisterLock);
-	if (quiesced) {
+	if (lost) {
+		maskMaliInterrupts(true);
+		if (gated(^IOReturn {
+			return !fStopping && fGPUClient != NULL && claimMaliDrain() ? kIOReturnSuccess : kIOReturnNotReady;
+		}) == kIOReturnSuccess) {
+			finishMethod();
+		}
+	} else if (quiesced) {
 		interruptGated(^IOReturn {
 			for (uint32_t i = 0; i < fInterruptCount; i++) {
 				Interrupt &line = fInterrupts[i];
@@ -671,7 +706,7 @@ PIEGfxController::gpuResume(bool reset)
 					continue;
 				}
 				IOFilterInterruptEventSource *source = __c11_atomic_load(&line.source, __ATOMIC_ACQUIRE);
-				if (line.suspendEnabled && !lost && source != NULL) {
+				if (line.suspendEnabled && source != NULL) {
 					__c11_atomic_store(&line.enabled, true, __ATOMIC_RELEASE);
 					if (!__c11_atomic_load(&line.pending, __ATOMIC_ACQUIRE)) {
 						source->enable();

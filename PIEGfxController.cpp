@@ -71,6 +71,25 @@ PIEGfxController::clientMethod(PIEGfxUserClient *client, IOReturn (^work)(void),
 	return result;
 }
 
+bool
+PIEGfxController::maliDrainPending(void) const
+{
+	return __c11_atomic_load(&fMaliFaultPending, __ATOMIC_ACQUIRE) ||
+	    __c11_atomic_load(&fMaliStuckPending, __ATOMIC_ACQUIRE);
+}
+
+bool
+PIEGfxController::claimMaliDrain(void)
+{
+	if (fMethodActive || fActiveCalls != 0 || !maliDrainPending()) {
+		return false;
+	}
+	fMethodActive = true;
+	fActiveMethod = kPIEGfxMethodCount + 1;
+	fDisplayCallsAllowed = false;
+	return true;
+}
+
 void
 PIEGfxController::finishMethod(void)
 {
@@ -78,7 +97,7 @@ PIEGfxController::finishMethod(void)
 	while (!finished) {
 		drainMaliFaultMappings();
 		gated(^IOReturn {
-			if (__c11_atomic_load(&fMaliFaultPending, __ATOMIC_ACQUIRE)) {
+			if (maliDrainPending()) {
 				return kIOReturnSuccess;
 			}
 			fMethodActive = false;
@@ -101,7 +120,7 @@ PIEGfxController::activeCall(PIEGfxUserClient *client, IOReturn (^work)(void), u
 		bool waited = false;
 		while (!client->fClosed && !fStopping && client->fRegistered &&
 		    ((fMethodActive && !(display && fDisplayCallsAllowed)) ||
-		    (fActiveCalls != 0 && __c11_atomic_load(&fMaliFaultPending, __ATOMIC_ACQUIRE)))) {
+		    (fActiveCalls != 0 && maliDrainPending()))) {
 			if (!waited) {
 				start = mach_absolute_time();
 				waited = true;
@@ -137,11 +156,7 @@ PIEGfxController::activeCall(PIEGfxUserClient *client, IOReturn (^work)(void), u
 			retainedCommit();
 		}
 		if (fActiveCalls == 0) {
-			if (!fMethodActive && __c11_atomic_load(&fMaliFaultPending, __ATOMIC_ACQUIRE)) {
-				fMethodActive = true;
-				fActiveMethod = kPIEGfxMethodCount + 1;
-				*drainp = true;
-			}
+			*drainp = claimMaliDrain();
 			fGate->commandWakeup(&fActiveCalls, false);
 			fGate->commandWakeup(&fMethodActive, false);
 		}
@@ -189,11 +204,7 @@ PIEGfxController::interruptCall(PIEGfxUserClient *client, uint32_t selector, uin
 		if (--fInterruptCalls == 0) {
 			fGate->commandWakeup(&fInterruptCalls, false);
 		}
-		if (!fMethodActive && fActiveCalls == 0 && __c11_atomic_load(&fMaliFaultPending, __ATOMIC_ACQUIRE)) {
-			fMethodActive = true;
-			fActiveMethod = kPIEGfxMethodCount + 1;
-			*drainp = true;
-		}
+		*drainp = claimMaliDrain();
 		return kIOReturnSuccess;
 	});
 	if (drain) {
@@ -222,6 +233,7 @@ PIEGfxController::start(IOService *provider)
 		return false;
 	}
 	__c11_atomic_store(&fMaliRetiring, false, __ATOMIC_RELAXED);
+	__c11_atomic_store(&fMaliRetirementFailed, false, __ATOMIC_RELAXED);
 	__c11_atomic_store(&fMaliFaultPending, false, __ATOMIC_RELAXED);
 	__c11_atomic_store(&fMaliFaultHandled, false, __ATOMIC_RELAXED);
 	__c11_atomic_store(&fMaliStuckPending, false, __ATOMIC_RELAXED);
@@ -693,7 +705,7 @@ PIEGfxController::releaseClient(PIEGfxUserClient *client)
 		while (!finished) {
 			drainMaliFaultMappings();
 			gated(^IOReturn {
-				if (__c11_atomic_load(&fMaliFaultPending, __ATOMIC_ACQUIRE)) {
+				if (maliDrainPending()) {
 					return kIOReturnSuccess;
 				}
 				client->fNativeAccess = false;
@@ -816,7 +828,8 @@ PIEGfxController::interruptMethod(uint32_t selector, uint32_t index)
 	    (!__c11_atomic_load(&line.enabled, __ATOMIC_ACQUIRE) || __c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE) ||
 	    __c11_atomic_load(&fMaliRetiring, __ATOMIC_ACQUIRE));
 	if (line.node == fMaliNode && selector != kPIEGfxDisableInterrupt && !maliAck &&
-	    (__c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE) || maliPowerState() != kPIEGfxOn)) return kIOReturnNotReady;
+	    (__c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE) || maliPowerState() != kPIEGfxOn ||
+	    __c11_atomic_load(&fMaliRetiring, __ATOMIC_ACQUIRE))) return kIOReturnNotReady;
 	IOFilterInterruptEventSource *source = __c11_atomic_load(&line.source, __ATOMIC_ACQUIRE);
 	if (source == NULL) {
 		return kIOReturnNotReady;

@@ -324,7 +324,7 @@ private:
     _Atomic bool fVOP2Waiting;
 	IOMemoryMap *fMaliMapping;
 	bool fMaliDomainHeld;
-	bool fMaliReady;
+	_Atomic bool fMaliReady;
 	bool fMaliProfileQualified;
 	uint64_t fMaliRate;
 	IOReturn fMaliPrepareError;
@@ -333,8 +333,8 @@ private:
 	_Atomic bool fMaliFaultHandled;
 	_Atomic bool fMaliStuckPending;
 	bool fMaliPowered;
-	bool fMaliRetired;
-	bool fMaliRetirementFailed;
+	_Atomic bool fMaliRetired;
+	_Atomic bool fMaliRetirementFailed;
 	IOLock *fGPUSuspendLock;
 	uint64_t fGPUSuspendSequence;
 	uint32_t fGPUSuspendAnswer;
@@ -464,6 +464,7 @@ private:
 	void logSharedInterrupts(void);
 	bool discoverPower(void);
 	bool discoverMali(void);
+	bool prepareMali(void);
 	bool initializeVOP2(void);
 	bool loadBootDisplay(void);
 	IOReturn loadBootRecovery(void);
@@ -487,7 +488,7 @@ private:
 	static void vop2Write(void *, uint32_t, uint32_t);
 	static bool vop2MMUPoll(void *, uint32_t, uint32_t, uint32_t);
 	bool maliReleaseSupported(void) const;
-	uint32_t maliPowerState(void) const;
+	uint32_t maliPowerState(IOReturn *status = NULL) const;
 	IOReturn maliPowerMethod(uint32_t selector);
 	bool retireGPU(void);
 	bool maliRegistersAccessible(const Region &region) const;
@@ -501,17 +502,18 @@ private:
 		    (fSoC == kPIEGfxSoCRK3566 && fGPUSuspendLock != NULL ? kPIEGfxExtensionGPUSuspend : 0);
 	}
 	IOReturn gpuSuspend(void);
-	bool gpuKernelSuspended(void) const;
 	IOReturn gpuSuspendWait(uint64_t sequence, uint64_t deadline);
 	IOReturn gpuSuspendQuiesce(uint64_t deadline);
 	IOReturn gpuResume(bool reset);
 	IOReturn gpuSuspendAck(PIEGfxUserClient *client, uint64_t sequence, uint64_t result);
 	IOReturn gpuSuspendPost(uint32_t index, uint64_t sequence, uint32_t flags);
-	IOReturn maliGetPowerState(uint32_t *state) const;
+	IOReturn maliGetPowerState(uint32_t *state, bool *fault = NULL, bool *inherited = NULL) const;
 	IOReturn maliClockMethod(uint32_t selector, IOExternalMethodArguments *args);
 	IOReturn maliQuiesce(void);
-	bool maliClockValid(void) const;
-	void observeMaliFault(void) const;
+	bool maliClockValid(bool *fault = NULL) const;
+	IOReturn maskMaliInterrupts(bool failed);
+	bool maliDrainPending(void) const;
+	bool claimMaliDrain(void);
 	void drainMaliFaultMappings(void);
 	void releaseMali(void);
 	const char *allowedNode(IORegistryEntry *node) const;

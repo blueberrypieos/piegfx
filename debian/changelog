@@ -8,6 +8,15 @@ piegfx (3) blueberry-pie-os; urgency=medium
     retirement pass at close.
   * Report retained memory once per batch at close.
   * Remember failed Mali address space flushes for the release batch.
+  * Keep the Mali running after a Busy clock check during a refused suspend.
+  * Allow Mali power requests to retry a Busy supply vote.
+  * Keep live Mali register mappings when a repeated PowerOn returns Busy.
+  * Report NotReady when a failed power rollback faults the Mali domain.
+  * Retry Mali preparation after suspend admission ends.
+  * Check the GPU domain before touching Mali registers for suspend.
+  * Mask Mali interrupts on permanent power failure.
+  * Treat a lost Mali resume as a permanent failure.
+  * Return NotReady from GPUPowerState when the Mali clock check fails.
 
  -- Maxwell <maxwell@blueberrypieos.com>  Wed, 16 Dec 2026 00:00:00 +0000
 

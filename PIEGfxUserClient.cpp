@@ -513,6 +513,9 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
     PIEGfxScanoutFailure *failure)
 {
 	if (selector == kPIEGfxGetInfo || selector == kPIEGfxGetInfoExtended) {
+		if (fRole != kPIEGfxRoleDisplay && fController->fMaliNode) {
+			fController->prepareMali();
+		}
 		uint32_t regions = 0, interrupts = 0;
 		for (uint32_t i = 0; i < fController->fRegionCount; i++) {
             bool gpu = fController->fRegions[i].v3d || fController->fRegions[i].mali;
@@ -578,10 +581,10 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
         if (!fController->targetNode((uint32_t)args->scalarInput[0])) return kIOReturnNotFound;
         if (args->scalarInput[0] == kPIEGfxTargetMali) {
             uint32_t state = kPIEGfxUnknown;
-            if (fController->fMaliReady) {
-                IOReturn result = fController->maliGetPowerState(&state);
+            if (fController->prepareMali()) {
+                IOReturn result;
+                state = fController->maliPowerState(&result);
                 if (result != kIOReturnSuccess) return result;
-                state = fController->maliPowerState();
             }
             args->scalarOutput[0] = state;
         } else args->scalarOutput[0] = fController->v3dPowerStateExclusive();
@@ -603,6 +606,9 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
 		pie_console_set_graphics(args->scalarInput[0] != 0);
 		return kIOReturnSuccess;
 	case kPIEGfxNegotiateExtensions: {
+		if (fRole == kPIEGfxRoleGPU && fController->fMaliNode) {
+			fController->prepareMali();
+		}
 		uint32_t offered = fRole == kPIEGfxRoleGPU ? fController->maliExtensions() : fController->displayExtensions();
 		uint32_t granted = (uint32_t)(args->scalarInput[0] & kPIEGfxExtensionsKnown) & offered;
 		fExtensions = granted;
