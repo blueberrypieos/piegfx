@@ -39,7 +39,8 @@
     X(DE33Submit, kPIEGfxRoleDisplay, 0, sizeof(PIEGfxDE33Plan), 0, sizeof(PIEGfxDE33State)) \
     X(DE33GetState, kPIEGfxRoleMetadata | kPIEGfxRoleDisplay, 0, 0, 0, sizeof(PIEGfxDE33State)) \
     X(ReleaseMaliMemoryBatch, kPIEGfxRoleGPU, 0, sizeof(PIEGfxReleaseMaliMemoryBatchRequest), 0, sizeof(PIEGfxReleaseMemoryBatchResults)) \
-    X(GPUSuspendAck, kPIEGfxRoleGPU, 2, 0, 0, 0)
+    X(GPUSuspendAck, kPIEGfxRoleGPU, 2, 0, 0, 0) \
+    X(MemoryLimit, kPIEGfxRoleGPU, 1, 0, 3, 0)
 static inline uint32_t piegfx_selector_roles(uint32_t selector)
 {
     switch (selector) {

@@ -90,6 +90,7 @@ Hardware connections see only their role's resources and targets.
 | Console | 22–26 | SetConsoleMode, SetGraphics, ConsoleShown, ConsoleHidden, NotifyDisplayDone |
 | Mali release | 33 | ReleaseMaliMemoryBatch |
 | GPU suspend | 34 | GPUSuspendAck |
+| Memory limit | 35 | MemoryLimit |
 
 See [PIEGfx.h](include/PIEGfx.h) for fixed-width structures and usage constraints.
 Memory type 0 maps the event queue.
@@ -132,6 +133,14 @@ It reports a result for each entry and releases only successful entries.
 Busy leaves the handle, backing and use count intact.
 Each Busy entry carries a cause, and the kernel logs a handle's cause when it changes.
 Console allocations remain retained and cannot be released individually.
+
+Each connection may hold 256 MiB in buffers and imports together.
+MemoryLimit reads or changes that limit on a GPU connection.
+The largest limit is half of the RAM, at most 4 GiB and at least 256 MiB.
+A new limit applies to the next allocation or import. It needs no restart.
+A limit below the memory in use frees nothing. New storage is refused until enough is released.
+One buffer or import stays at most 256 MiB.
+pie-gpud sets the limit from `pie-gpuctl gpu memory`.
 
 ReleaseMaliMemoryBatch needs the MaliAddressSpaces extension on a GPU connection.
 Each entry names the Mali address spaces that could still reach the handle.

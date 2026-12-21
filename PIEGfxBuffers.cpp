@@ -11,6 +11,7 @@
 #include <IOSurface/IOSurfaceUserClientABI.h>
 #include <kern/task.h>
 #include <libkern/libkern.h>
+#include <mach/vm_param.h>
 #include <libkern/c++/OSData.h>
 #include <pie/rpi.h>
 
@@ -319,11 +320,38 @@ IOReturn
 PIEGfxUserClient::checkMemoryLimit(uint64_t length) const
 {
 	if (length == 0 || length > kPIEGfxClientMemoryLimit ||
-	    fMemoryBytes > kPIEGfxClientMemoryLimit - length ||
+	    fMemoryBytes > fMemoryLimit || length > fMemoryLimit - fMemoryBytes ||
 	    fHandles.count >= kPIEGfxMaxMemoryObjects ||
 	    fNextMemoryHandle >= UINT32_MAX - kPIEGfxBufferBase) {
 		return kIOReturnNoResources;
 	}
+	return kIOReturnSuccess;
+}
+
+static uint64_t
+largestMemoryLimit(void)
+{
+	uint64_t limit = (max_mem / 2) & ~(uint64_t)(kPIEGfxMappingPageSize - 1);
+	limit = limit < (1ULL << 32) ? limit : 1ULL << 32;
+	return limit > kPIEGfxClientMemoryLimit ? limit : kPIEGfxClientMemoryLimit;
+}
+
+IOReturn
+PIEGfxUserClient::memoryLimit(IOExternalMethodArguments *args)
+{
+	const uint64_t limit = args->scalarInput[0], largest = largestMemoryLimit();
+	if (limit != 0) {
+		if (IOUserClient::clientHasPrivilege(fTask, kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
+			return kIOReturnNotPrivileged;
+		}
+		if (limit > largest || (limit & (kPIEGfxMappingPageSize - 1)) != 0) {
+			return kIOReturnBadArgument;
+		}
+		fMemoryLimit = limit;
+	}
+	args->scalarOutput[0] = fMemoryLimit;
+	args->scalarOutput[1] = largest;
+	args->scalarOutput[2] = fMemoryBytes;
 	return kIOReturnSuccess;
 }
 

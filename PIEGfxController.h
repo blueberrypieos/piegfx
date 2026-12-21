@@ -769,6 +769,7 @@ private:
 	PIEGfxIndex<PIEGfxV3DPage> fV3DPages;
 	MemoryObject *fClosingMemory;
 	uint64_t fMemoryBytes;
+	uint64_t fMemoryLimit;
 	uint32_t fNextMemoryHandle;
 	uint32_t fConsoleHandle;
 	uint32_t fExtensions;
@@ -793,6 +794,7 @@ private:
 	IOReturn releaseHandles(uint32_t count, const uint32_t *handles, const uint32_t *spaces,
 	    PIEGfxReleaseMemoryBatchResults *output);
 	IOReturn checkMemoryLimit(uint64_t length) const;
+	IOReturn memoryLimit(IOExternalMethodArguments *args);
 	IOReturn collectSegments(MemoryObject *object, IORegistryEntry *target);
 	IOReturn validateV3DMemory(const MemoryObject *object) const;
 	IOReturn validateDE33Memory(const MemoryObject *object) const;

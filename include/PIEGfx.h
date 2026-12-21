@@ -201,6 +201,17 @@
  * kPIEGfxEventDisplayResume and a new sequence in count. When video port 1
  * has left standby, commit every window again, enable the frame start
  * interrupt again, and finish any commit that was in flight.
+ *
+ * MemoryLimit reads or sets how much memory a GPU connection may hold in
+ * buffers and imports together. A connection starts with
+ * kPIEGfxClientMemoryLimit. Pass 0 to read, or a new limit in bytes, a
+ * multiple of kPIEGfxMappingPageSize. The outputs are the limit in force, the
+ * largest limit the kernel accepts and the bytes held. The largest limit is
+ * half of the RAM, at most 4 GiB and at least kPIEGfxClientMemoryLimit. A new
+ * limit applies to the next allocation or import. A limit below the bytes held
+ * frees nothing. New storage is refused until enough is released. One buffer
+ * or import stays at most kPIEGfxClientMemoryLimit. A kernel without this
+ * method returns Unsupported.
  */
 
 #define kPIEGfxControllerClass          "PIEGfxController"
@@ -289,7 +300,8 @@ enum {
     kPIEGfxDE33GetState = 32,
     kPIEGfxReleaseMaliMemoryBatch = 33,
     kPIEGfxGPUSuspendAck = 34,
-    kPIEGfxMethodCount = 35,
+    kPIEGfxMemoryLimit = 35,
+    kPIEGfxMethodCount = 36,
 };
 
 enum {

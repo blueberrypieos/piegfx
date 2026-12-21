@@ -258,6 +258,7 @@ PIEGfxUserClient::initWith(PIEGfxController *controller, task_t task, void *secu
 	fController->retain();
 	fTask = task;
 	fReleaseResult = kIOReturnSuccess;
+	fMemoryLimit = kPIEGfxClientMemoryLimit;
 	__c11_atomic_store(&fReleaseComplete, false, __ATOMIC_RELAXED);
 	fRole = 1U << type;
 	if (type == kPIEGfxMetadataClient) return true;
@@ -565,6 +566,8 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
 		return allocateBuffer(args);
 	case kPIEGfxImportSurface:
 		return importSurface(args);
+	case kPIEGfxMemoryLimit:
+		return memoryLimit(args);
 	case kPIEGfxSyncBuffer:
         return syncBuffer(args);
 	case kPIEGfxGetSegments:

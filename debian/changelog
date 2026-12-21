@@ -1,3 +1,11 @@
+piegfx (4) blueberry-pie-os; urgency=medium
+
+  * Add MemoryLimit. A GPU connection can read and set how much memory it
+    may hold, up to half of the RAM and at most 4 GiB. A connection starts
+    with the 256 MiB limit of earlier versions.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Mon, 21 Dec 2026 23:00:00 +0000
+
 piegfx (3) blueberry-pie-os; urgency=medium
 
   * Allow 16384 memory objects per client. Index handles, surfaces and
