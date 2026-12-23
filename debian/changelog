@@ -1,3 +1,11 @@
+piegfx (5) blueberry-pie-os; urgency=medium
+
+  * Start buffer allocations at the last contiguous piece size that worked.
+    Try the next larger size again after one second, and wait up to
+    128 seconds after further refusals.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Tue, 22 Dec 2026 05:00:00 +0000
+
 piegfx (4) blueberry-pie-os; urgency=medium
 
   * Add MemoryLimit. A GPU connection can read and set how much memory it

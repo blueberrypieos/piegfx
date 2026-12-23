@@ -63,6 +63,13 @@ Retirement checks only Mali for H700 GPU storage.
 On kernels with 4 KiB pages, scattered buffers are made of contiguous 16 KiB-aligned pieces.
 Each 16 KiB client page is then one bus-contiguous run.
 The pieces are one descriptor of separate allocations.
+Pieces are 256 KiB, 128 KiB, 64 KiB, 32 KiB or 16 KiB.
+When the kernel has no contiguous memory for one size, PIEGfx continues with half of it.
+Later allocations for the same target start at the size that worked.
+The initial wait before trying the next larger size is one second.
+Only a refused try at a larger size doubles the wait, up to 128 seconds.
+A refusal at 16 KiB alone leaves the retry time unchanged.
+Reaching 256 KiB again halves the wait.
 Clients map each piece through its own buffer descriptor.
 Mali startup requires a nonzero fixed range from the managed clock interface.
 If the range query returns Busy, the next Mali query or power request retries preparation.

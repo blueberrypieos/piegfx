@@ -20,6 +20,7 @@ Files-Included:
  PIEGfxDevices.cpp
  PIEGfxMali.cpp
  PIEGfxMemoryIndex.h
+ PIEGfxPieces.h
  PIEGfxPlatform.h
  PIEGfxPower.cpp
  PIEGfxRecovery.cpp

@@ -53,6 +53,8 @@ class PIEGfxUserClient;
 class IOSurface;
 class IOSurfaceDisplayMemory;
 
+#include "PIEGfxPieces.h"
+
 class PIEGfxBuffer : public OSObject
 {
 	OSDeclareDefaultStructors(PIEGfxBuffer);
@@ -61,7 +63,7 @@ public:
 	virtual void free(void) override;
 
 private:
-	IOReturn allocatePieces(IOOptionBits options, uint64_t length, uint64_t mask);
+	IOReturn allocatePieces(IOOptionBits options, uint64_t length, uint64_t mask, PIEGfxPieceSize *size);
 
 	IOMemoryDescriptor *fMemory;
 	IOSurfaceDisplayMemory *fDisplay;
@@ -362,6 +364,7 @@ private:
 	bool fGateAdded;
 	bool fInterruptGateAdded;
 	bool fMethodActive;
+	PIEGfxPieceSize fPieceSizes[kPIEGfxExtendedTargetCount];
 	bool fDisplayCallsAllowed;
 	bool fV3DInterruptsAllowed;
 	bool fV3DRegistersAllowed;

@@ -183,10 +183,16 @@ bufferInPieces(bool contiguous, uint64_t pageSize)
 	return !contiguous && pageSize < kPIEGfxMappingPageSize;
 }
 
-static const uint64_t kLargestPiece = 256ULL * 1024ULL;
+static uint64_t
+pieceTime(void)
+{
+	uint64_t nanoseconds = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &nanoseconds);
+	return nanoseconds;
+}
 
 IOReturn
-PIEGfxBuffer::allocatePieces(IOOptionBits options, uint64_t length, uint64_t mask)
+PIEGfxBuffer::allocatePieces(IOOptionBits options, uint64_t length, uint64_t mask, PIEGfxPieceSize *size)
 {
 	const uint64_t granule = kPIEGfxMappingPageSize;
 	const uint64_t pieceMask = mask & ~(granule - 1);
@@ -198,10 +204,9 @@ PIEGfxBuffer::allocatePieces(IOOptionBits options, uint64_t length, uint64_t mas
 	if (fPieces == NULL) {
 		return kIOReturnNoMemory;
 	}
-	uint64_t piece = granule;
-	while (piece < kLargestPiece && piece * 2 <= length) {
-		piece *= 2;
-	}
+	const uint64_t began = size->begin(length, pieceTime());
+	uint64_t piece = began, most = began;
+	bool refused = false;
 	for (uint64_t done = 0; done < length;) {
 		while (piece > length - done) {
 			piece /= 2;
@@ -209,10 +214,13 @@ PIEGfxBuffer::allocatePieces(IOOptionBits options, uint64_t length, uint64_t mas
 		IOBufferMemoryDescriptor *buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
 		    options | kIOMemoryPhysicallyContiguous, piece, pieceMask);
 		if (buffer == NULL) {
+			refused = true;
 			if (piece == granule) {
+				size->end(began, granule, refused, pieceTime());
 				return kIOReturnNoMemory;
 			}
 			piece /= 2;
+			most = piece;
 			continue;
 		}
 		bool kept = fPieces->getCount() < capacity && fPieces->setObject(buffer);
@@ -231,6 +239,7 @@ PIEGfxBuffer::allocatePieces(IOOptionBits options, uint64_t length, uint64_t mas
 		bzero(bytes, (size_t)piece);
 		done += piece;
 	}
+	size->end(began, most, refused, pieceTime());
 	const uint32_t count = fPieces->getCount();
 	IOMemoryDescriptor **descriptors = IONew(IOMemoryDescriptor *, count);
 	if (descriptors == NULL) {
@@ -614,7 +623,8 @@ PIEGfxUserClient::createBuffer(const PIEGfxAllocateBufferRequest *request, Memor
 		bool pieces = bufferInPieces(contiguous, PAGE_SIZE);
 		IOBufferMemoryDescriptor *buffer = NULL;
 		if (pieces) {
-			result = storage->allocatePieces(options, length, physicalMask);
+			result = storage->allocatePieces(options, length, physicalMask,
+			    &fController->fPieceSizes[request->target]);
 		} else {
 			buffer = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, options, length, physicalMask);
 			storage->fMemory = buffer;
