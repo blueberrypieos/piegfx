@@ -17,7 +17,7 @@
 extern "C" ppnum_t pmap_find_phys(pmap_t map, addr64_t va);
 
 bool
-PIEGfxController::snapshotCoversRunning(const ConsoleSnapshot *snapshot) const
+PIEGfxController::snapshotCoversRunning(const ConsoleSnapshot *snapshot, PIEGfxScanoutFailure *failure) const
 {
 	PIEGfxHVSLayout layout;
 	uint32_t listWords;
@@ -25,25 +25,33 @@ PIEGfxController::snapshotCoversRunning(const ConsoleSnapshot *snapshot) const
 	    !scanoutLayout(&layout, &listWords)) {
 		return false;
 	}
+	auto refuse = [&](uint32_t channel, uint32_t control) {
+		if (failure != NULL) {
+			failure->reason = "coverage";
+			failure->channel = channel;
+			failure->nextControl = control;
+			failure->nextActive = scanoutRead(layout.activeBase + channel * layout.activeStride) & layout.headMask;
+			failure->nextPending = scanoutRead(layout.headBase + channel * layout.headStride) & layout.headMask;
+		}
+		return false;
+	};
 	uint32_t covered = 0;
 	for (uint32_t i = 0; i < snapshot->channelCount; i++) {
 		const ConsoleChannel &saved = snapshot->channels[i];
-		if (scanoutRead(layout.controlBase + saved.channel * layout.controlStride) != saved.control) {
-			return false;
+		uint32_t control = scanoutRead(layout.controlBase + saved.channel * layout.controlStride);
+		if (control != saved.control) {
+			return refuse(saved.channel, control);
 		}
 		covered |= 1U << saved.channel;
 	}
-	uint32_t running = 0;
 	for (uint32_t channel = 0; channel < kPIEGfxMaxConsoleChannels; channel++) {
 		uint32_t control = scanoutRead(layout.controlBase + channel * layout.controlStride);
-		if ((control & kHVSChannelEnabled) != 0) {
-			if ((control & kHVSChannelReset) != 0) {
-				return false;
-			}
-			running |= 1U << channel;
+		bool running = (control & kHVSChannelEnabled) != 0;
+		if (running != ((covered & (1U << channel)) != 0) || (running && (control & kHVSChannelReset) != 0)) {
+			return refuse(channel, control);
 		}
 	}
-	return covered == running;
+	return true;
 }
 
 bool
@@ -542,8 +550,8 @@ PIEGfxController::verifyNativeConsole(const pie_console_copy_geometry_t *binding
 		IOLog("PIEGfx: native verify HVS snapshot storage changed\n");
 		return EIO;
 	}
-	if (!self->snapshotCoversRunning(snapshot)) {
-		IOLog("PIEGfx: native verify HVS snapshot coverage incomplete\n");
+	if (!self->snapshotHolds(snapshot)) {
+		IOLog("PIEGfx: native verify HVS snapshot not running\n");
 		return EIO;
 	}
 	if (self->fTraceLogs) IOLog("PIEGfx: native phase=hvs-wait\n");
@@ -551,12 +559,8 @@ PIEGfxController::verifyNativeConsole(const pie_console_copy_geometry_t *binding
 		IOLog("PIEGfx: native verify HVS frame wait failed\n");
 		return EIO;
 	}
-	if (!self->displaySnapshotRunning(snapshot)) {
-		IOLog("PIEGfx: native verify HVS snapshot not running\n");
-		return EIO;
-	}
-	if (!self->snapshotCoversRunning(snapshot)) {
-		IOLog("PIEGfx: native verify HVS snapshot coverage changed after wait\n");
+	if (!self->snapshotHolds(snapshot)) {
+		IOLog("PIEGfx: native verify HVS snapshot changed after wait\n");
 		return EIO;
 	}
 	return 0;

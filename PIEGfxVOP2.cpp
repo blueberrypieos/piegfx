@@ -7,6 +7,7 @@
 #include <kern/thread.h>
 #include <sys/errno.h>
 #include "PIEGfxController.h"
+#include "PIEGfxMedia.h"
 #include "PIEGfxPlatform.h"
 
 static const uint32_t vop2GuardOffsets[6] = {0x24, 0x40, 0xc10, 0xd10, 0xe10, 0x2000};
@@ -758,7 +759,16 @@ PIEGfxController::stopDisplayWake(void)
 IOReturn
 PIEGfxController::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, void *p2, void *p3, void *p4)
 {
+	if (name != NULL && name->isEqualTo("IOPlatformSleepAction")) {
+		if (fMedia != NULL) {
+			fMedia->suspend();
+		}
+		return kIOReturnSuccess;
+	}
 	if (name != NULL && name->isEqualTo("IOPlatformWakeAction")) {
+		if (fMedia != NULL) {
+			fMedia->resume();
+		}
 		if (fDisplayWakeAdded && !__c11_atomic_load(&fDisplayWakeStopping, __ATOMIC_ACQUIRE)) {
 			fDisplayWakeTimer->setTimeoutMS(1);
 		}

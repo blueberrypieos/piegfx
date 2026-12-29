@@ -14,6 +14,7 @@
 #include <sys/errno.h>
 
 #include "PIEGfxController.h"
+#include "PIEGfxMedia.h"
 #include "PIEGfxV3D.h"
 #include "PIEGfxPlatform.h"
 
@@ -282,6 +283,11 @@ PIEGfxController::start(IOService *provider)
 	if (fSoC == kPIEGfxSoCRK3566) {
         if (!initializeVOP2()) IOLog("PIEGfx: VOP2 unavailable; GPU service remains available\n");
         else if (!startDisplayWake()) IOLog("PIEGfx: no display resume events\n");
+        fMedia = PIEGfxMedia::create(this);
+        if (fMedia != NULL) {
+            setProperty("IOPlatformSleepAction", 200ULL, 32);
+            setProperty("IOPlatformWakeAction", 200ULL, 32);
+        }
     } else if (fSoC == kPIEGfxSoCH700) {
         initializeDE33();
     } else if (!initializeConsole()) return false;
@@ -293,6 +299,9 @@ PIEGfxController::start(IOService *provider)
 void
 PIEGfxController::stop(IOService *provider)
 {
+	if (fMedia != NULL) {
+		fMedia->stop();
+	}
 	if (fGateAdded) {
         gated(^IOReturn {
             fStopping = true;
@@ -350,6 +359,7 @@ PIEGfxController::stop(IOService *provider)
 void
 PIEGfxController::free(void)
 {
+	OSSafeReleaseNULL(fMedia);
 	detachInterrupts();
 	if (fNativeTouched || fGPUTouched) {
 		retireGPU();
@@ -417,11 +427,14 @@ PIEGfxController::newUserClient(task_t task, void *securityID, UInt32 type,
 		return kIOReturnBadArgument;
 	}
 	*handler = NULL;
-	if (type > kPIEGfxGPUClient) {
+	if (type > kPIEGfxGPUClient && type != kPIEGfxMediaClient) {
 		return kIOReturnBadArgument;
 	}
 	if (IOUserClient::clientHasPrivilege(task, kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
 		return kIOReturnNotPrivileged;
+	}
+	if (type == kPIEGfxMediaClient) {
+		return fMedia != NULL ? fMedia->open(task, securityID, type, handler) : kIOReturnUnsupported;
 	}
 	return gated(^IOReturn {
 		for (;;) {
@@ -673,7 +686,7 @@ PIEGfxController::releaseClient(PIEGfxUserClient *client)
             else if (fVOP2Ready) fVOP2Restored = restoreVOP2(true);
             else {
                 restored = recoverDisplay(false, client->fClosingMemory);
-                if (!snapshotCoversRunning(restored) || !displaySnapshotRunning(restored)) restored = NULL;
+                if (!snapshotHolds(restored)) restored = NULL;
                 invalidateUnsafeRecovery(client->fClosingMemory);
             }
         }
@@ -979,6 +992,7 @@ PIEGfxController::getTargets(PIEGfxInfo *info, uint32_t role) const
             device == kPIEGfxTargetVOP2 ? fVOP2Ready : fHVSMapping != NULL;
         target.flags = ready ? kPIEGfxTargetAvailable | kPIEGfxTargetRetirementReady : 0;
         if (device != kPIEGfxTargetV3D || fV3DPAWidth) target.flags |= kPIEGfxTargetReachVerified;
+        if (device == kPIEGfxTargetHVS && ready) target.flags |= kPIEGfxTargetPlaneFormats;
     }
 }
 

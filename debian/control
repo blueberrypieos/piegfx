@@ -3,7 +3,7 @@ Section: kernel
 Priority: optional
 Maintainer: Maxwell <maxwell@blueberrypieos.com>
 Build-Depends: pietoolchain-host (>= 0.3.3), pietoolchain-sdk (>= 0.3.6),
- blueberry-pie-os-kernel-dev (>= 12377.121.6+pie17),
+ blueberry-pie-os-kernel-dev (>= 12377.121.6+pie26),
  pieosurface-dev (>= 1)
 Standards-Version: 4.7.3
 Homepage: https://github.com/blueberrypieos/piegfx
@@ -13,7 +13,7 @@ Rules-Requires-Root: no
 
 Package: piegfx
 Architecture: darwin-arm64
-Depends: base-files (>= 9), blueberry-pie-os-kernel (>= 12377.121.6+pie17),
+Depends: base-files (>= 9), blueberry-pie-os-kernel (>= 12377.121.6+pie26),
  kext-tools (>= 2), pieosurface (>= 1), pie-console-copy-abi (= 2),
  iokit, libsystem
 Description: display and GPU access for PIE boards

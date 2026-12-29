@@ -16,7 +16,7 @@ TARGET := -arch arm64 -mcpu=generic -mmacosx-version-min=26.5
 CFLAGS ?= $(TARGET) -Os -g
 LDFLAGS ?= $(TARGET)
 SDKDIR := $(O)/sdk
-KEXT_SOURCES := PIEGfxVOP2.cpp PIEBootFramebuffer.cpp PIEGfxController.cpp PIEGfxDevices.cpp PIEGfxUserClient.cpp PIEGfxBuffers.cpp PIEGfxPower.cpp PIEGfxConsole.cpp PIEGfxScanout.cpp PIEGfxRecovery.cpp PIEGfxMali.cpp PIEGfxDE33.cpp PIEGfxDE33Capture.cpp
+KEXT_SOURCES := PIEGfxVOP2.cpp PIEBootFramebuffer.cpp PIEGfxController.cpp PIEGfxDevices.cpp PIEGfxUserClient.cpp PIEGfxBuffers.cpp PIEGfxPower.cpp PIEGfxConsole.cpp PIEGfxScanout.cpp PIEGfxRecovery.cpp PIEGfxMali.cpp PIEGfxDE33.cpp PIEGfxDE33Capture.cpp PIEGfxMedia.cpp
 KEXT_CXXFLAGS ?= -Wall -Wextra -Werror -I$(CURDIR)/include
 KEXT_LDFLAGS ?= -Wl,-oso_prefix,$(CURDIR)/
 KEXT_OBJ ?= $(O)/kext
@@ -54,7 +54,7 @@ install: all
 	rm -rf $(DESTDIR)/Library/Extensions/PIEGfx.kext
 	cp -R $(KEXT_OBJ)/PIEGfx.kext $(DESTDIR)/Library/Extensions/
 	install -m 755 $(O)/tools/piegfxctl $(DESTDIR)/usr/sbin/
-	install -m 644 include/PIEGfx.h include/PIEVOP2.h include/PIEBootFramebuffer.h include/PIEGfxHVS.h $(DESTDIR)/usr/include/PIEGfx/
+	install -m 644 include/PIEGfx.h include/PIEVOP2.h include/PIEBootFramebuffer.h include/PIEGfxHVS.h include/PIEGfxMedia.h $(DESTDIR)/usr/include/PIEGfx/
 
 clean:
 	rm -rf $(O)

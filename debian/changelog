@@ -1,3 +1,19 @@
+piegfx (6) blueberry-pie-os; urgency=medium
+
+  * Add the media connection for the RK3566's video decoder, with its
+    registers, memory, interrupts and power.
+  * Add the commands media info, media read and media space to piegfxctl.
+  * Look at the display state again before the console counts as lost. One
+    wrong look at the end of a desktop session kept the display taken.
+  * Read display lists with XBGR8888, ABGR8888, 10-bit RGB, NV12, NV16,
+    YUV420 and P010 planes on the Raspberry Pis. While such a plane was on
+    the screen, no display memory could be released.
+  * Expect the changing word of a scaled plane in the right place when the
+    picture gets narrower and taller.
+  * Report the formats with the flag PlaneFormats of the HVS target.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Thu, 24 Dec 2026 07:36:27 +0000
+
 piegfx (5) blueberry-pie-os; urgency=medium
 
   * Start buffer allocations at the last contiguous piece size that worked.

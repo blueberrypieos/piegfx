@@ -75,9 +75,17 @@ enum {
 	kHVSPlaneFormatMask = 0x1f,
 	kHVSPlaneRGB565 = 4,
 	kHVSPlaneRGB8888 = 7,
+	kHVSPlaneYUV420Planar = 8,
+	kHVSPlaneYUV420 = 9,
+	kHVSPlaneYUV422 = 11,
+	kHVSPlaneRGB2101010 = 16,
+	kHVSPlaneYUV420Deep = 24,
 	kHVSPlaneOrderShift = 13,
 	kHVSPlaneOrderMask = 3,
 	kHVSPlaneConsoleOrder = 2,
+	kHVSPlaneSwappedOrder = 3,
+	kHVSMaxSpans = 3,
+	kHVS5ConversionWords = 3,
 	kHVS5RGBExpand = 1U << 11,
 	kHVS5AlphaExpand = 1U << 12,
 	kHVS5FixedAlpha = 1U << 30,
@@ -119,6 +127,27 @@ typedef struct PIEGfxHVSLayout {
 	uint32_t frameShift[3];
 } PIEGfxHVSLayout;
 
+typedef struct PIEGfxHVSFormat {
+	uint8_t code;
+	uint8_t planes;
+	uint8_t horizontalShift;
+	uint8_t verticalShift;
+	uint8_t bytes[2];
+	bool gen6;
+} PIEGfxHVSFormat;
+
+/* One pointer of a plane, with the lines that the display reads there. */
+typedef struct PIEGfxHVSSpan {
+	uint64_t address;
+	uint32_t stride;
+	uint32_t rows;
+	uint32_t pitchIndex;
+} PIEGfxHVSSpan;
+
+/*
+ * address, stride and format describe the first span; format is its bits per pixel.
+ * console says that the console could draw into this layout.
+ */
 typedef struct PIEGfxHVSPlane {
 	uint64_t address;
 	uint32_t width;
@@ -127,6 +156,10 @@ typedef struct PIEGfxHVSPlane {
 	uint32_t format;
 	uint32_t pointerIndex;
 	uint32_t pointerWords;
+	uint32_t parameterIndex;
+	uint32_t spanCount;
+	bool console;
+	PIEGfxHVSSpan spans[kHVSMaxSpans];
 } PIEGfxHVSPlane;
 
 typedef struct PIEGfxHVSFrameTiming {
@@ -340,6 +373,37 @@ piegfxHVSRetirementProgress(uint32_t baselines[3], const uint32_t current[3],
 	return safe;
 }
 
+/* Usage: pass a record's control word; false for a format or component order without a known layout. */
+static inline bool
+piegfxHVSGetFormat(uint32_t control, bool gen6, PIEGfxHVSFormat *format)
+{
+	static const PIEGfxHVSFormat formats[] = {
+		{ kHVSPlaneRGB565, 1, 0, 0, { 2, 0 }, false },
+		{ kHVSPlaneRGB8888, 1, 0, 0, { 4, 0 }, false },
+		{ kHVSPlaneRGB2101010, 1, 0, 0, { 4, 0 }, false },
+		{ kHVSPlaneYUV420Planar, 3, 1, 1, { 1, 1 }, false },
+		{ kHVSPlaneYUV420, 2, 1, 1, { 1, 2 }, false },
+		{ kHVSPlaneYUV422, 2, 1, 0, { 1, 2 }, false },
+		{ kHVSPlaneYUV420Deep, 2, 1, 1, { 2, 4 }, true },
+	};
+	uint32_t order = (control >> kHVSPlaneOrderShift) & kHVSPlaneOrderMask;
+	for (uint32_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+		if (formats[i].code != (control & kHVSPlaneFormatMask)) {
+			continue;
+		}
+		*format = formats[i];
+		if (format->gen6 && !gen6) {
+			return false;
+		}
+		if (format->planes > 1) {
+			return order == 0;
+		}
+		return order == kHVSPlaneConsoleOrder ||
+		    (order == kHVSPlaneSwappedOrder && format->code != kHVSPlaneRGB565);
+	}
+	return false;
+}
+
 static inline bool
 piegfxHVSDecodePlane(const uint32_t *words, uint32_t count, bool gen6, PIEGfxHVSPlane *plane)
 {
@@ -349,28 +413,51 @@ piegfxHVSDecodePlane(const uint32_t *words, uint32_t count, bool gen6, PIEGfxHVS
 	uint32_t control = words[0];
 	uint32_t step = (control >> kHVSListStepShift) & kHVSListStepMask;
 	uint32_t pointer = (control & kHVSPlaneUnity) != 0 ? 5U : 6U;
-	if (step > count || step < pointer + 3 ||
-	    (control & (gen6 ? kHVS6TilingMask : kHVS5TilingMask)) != 0 ||
-	    ((control >> kHVSPlaneOrderShift) & kHVSPlaneOrderMask) != kHVSPlaneConsoleOrder ||
-	    (words[1] & kHVSPlaneHFlip) != 0 ||
-	    ((gen6 ? words[pointer] : words[1]) & kHVSPlaneVFlip) != 0) {
+	PIEGfxHVSFormat format;
+	if (!piegfxHVSGetFormat(control, gen6, &format)) {
 		return false;
 	}
-	uint32_t format = control & kHVSPlaneFormatMask;
-	if (format != kHVSPlaneRGB565 && format != kHVSPlaneRGB8888) {
+	uint32_t parameters = pointer + 3U * format.planes +
+	    (!gen6 && format.planes > 1 ? kHVS5ConversionWords : 0U);
+	if (step > count || step < parameters ||
+	    (control & (gen6 ? kHVS6TilingMask : kHVS5TilingMask)) != 0 ||
+	    (words[1] & kHVSPlaneHFlip) != 0 || (!gen6 && (words[1] & kHVSPlaneVFlip) != 0)) {
 		return false;
 	}
 	uint32_t dimensions = words[pointer - 2];
 	plane->width = (dimensions & kHVSPlaneSizeMask) + (gen6 ? 1U : 0U);
 	plane->height = ((dimensions >> kHVSPlaneHeightShift) & kHVSPlaneSizeMask) + (gen6 ? 1U : 0U);
-	plane->stride = words[pointer + 2] & (gen6 ? kHVS6PitchMask : kHVS5PitchMask);
-	plane->format = format == kHVSPlaneRGB565 ? 16U : 32U;
+	plane->format = format.bytes[0] * 8U;
 	plane->pointerIndex = pointer;
 	plane->pointerWords = gen6 ? 2U : 1U;
-	plane->address = gen6 ? ((uint64_t)(words[pointer] & kHVS6AddressHighMask) << 32) |
-	    words[pointer + 1] : words[pointer];
-	return plane->width != 0 && plane->height != 0 &&
-	    plane->stride >= plane->width * (plane->format / 8U);
+	plane->parameterIndex = parameters;
+	plane->spanCount = format.planes;
+	plane->console = format.planes == 1 && format.code != kHVSPlaneRGB2101010 &&
+	    ((control >> kHVSPlaneOrderShift) & kHVSPlaneOrderMask) == kHVSPlaneConsoleOrder;
+	if (plane->width == 0 || plane->height == 0) {
+		return false;
+	}
+	for (uint32_t i = 0; i < format.planes; i++) {
+		PIEGfxHVSSpan *span = &plane->spans[i];
+		uint32_t index = gen6 ? pointer + 3U * i : pointer + i;
+		uint32_t horizontal = i == 0 ? 0U : format.horizontalShift;
+		uint32_t vertical = i == 0 ? 0U : format.verticalShift;
+		uint32_t columns = (plane->width + (1U << horizontal) - 1U) >> horizontal;
+		if (gen6 && (words[index] & kHVSPlaneVFlip) != 0) {
+			return false;
+		}
+		span->address = gen6 ? ((uint64_t)(words[index] & kHVS6AddressHighMask) << 32) |
+		    words[index + 1] : words[index];
+		span->pitchIndex = gen6 ? index + 2U : pointer + 2U * format.planes + i;
+		span->stride = words[span->pitchIndex] & (gen6 ? kHVS6PitchMask : kHVS5PitchMask);
+		span->rows = (plane->height + (1U << vertical) - 1U) >> vertical;
+		if (span->stride < columns * format.bytes[i == 0 ? 0 : 1]) {
+			return false;
+		}
+	}
+	plane->address = plane->spans[0].address;
+	plane->stride = plane->spans[0].stride;
+	return true;
 }
 
 static inline bool
@@ -385,12 +472,41 @@ piegfxHVSDecodeReference(const uint32_t *words, uint32_t count, bool gen6,
 		uint32_t alpha = words[0] & kHVS6AlphaMask;
 		if ((words[0] & kHVS6RGBTransform) != 0 ||
 		    (alpha != 0 && (alpha != kHVS6AlphaFixed ||
-		    (version & kHVS6VersionMask) != kHVS6VersionD0)) ||
-		    (words[plane->pointerIndex + 2] & kHVS6LineSkipMask) != 0) {
+		    (version & kHVS6VersionMask) != kHVS6VersionD0))) {
 			return false;
+		}
+		for (uint32_t i = 0; i < plane->spanCount; i++) {
+			if ((words[plane->spans[i].pitchIndex] & kHVS6LineSkipMask) != 0) {
+				return false;
+			}
 		}
 	}
 	return true;
+}
+
+/*
+ * Usage: advance over one group of scaling words and mark the word that the hardware changes.
+ * The filter words come first, then the averaging words, each with the horizontal ones in front.
+ * Each vertical part ends with a context word.
+ */
+static inline uint32_t
+piegfxHVSScaleGroup(uint32_t mode, uint32_t index, uint64_t *mask)
+{
+	bool filterHorizontal = mode == 0 || mode == 2 || mode == 4;
+	bool filterVertical = mode == 0 || mode == 1 || mode == 5;
+	bool averageHorizontal = mode == 1 || mode == 3 || mode == 7;
+	bool averageVertical = mode == 2 || mode == 3 || mode == 6;
+	index += filterHorizontal ? 1U : 0U;
+	if (filterVertical) {
+		index += 2;
+		*mask |= 1ULL << (index - 1);
+	}
+	index += averageHorizontal ? 2U : 0U;
+	if (averageVertical) {
+		index += 3;
+		*mask |= 1ULL << (index - 1);
+	}
+	return index;
 }
 
 static inline bool
@@ -401,34 +517,39 @@ piegfxHVSContextMask(const uint32_t *words, uint32_t count, bool gen6,
 	if (!piegfxHVSDecodeReference(words, count, gen6, version, &plane)) {
 		return false;
 	}
-	*mask = 1ULL << (plane.pointerIndex - 1);
-	if (!gen6) {
-		*mask |= 1ULL << (plane.pointerIndex + 1);
+	uint64_t contexts = 1ULL << (plane.pointerIndex - 1);
+	for (uint32_t i = 0; !gen6 && i < plane.spanCount; i++) {
+		contexts |= 1ULL << (plane.pointerIndex + plane.spanCount + i);
 	}
-	if ((words[0] & kHVSPlaneUnity) != 0) {
-		return true;
-	}
-	uint32_t mode = (words[0] >> kHVSScale0Shift) & kHVSScaleModeMask;
-	if (((words[0] >> kHVSScale1Shift) & kHVSScaleModeMask) != mode) {
-		return false;
-	}
-	uint32_t horizontalWords, verticalWords;
-	if (mode < 4) {
-		horizontalWords = (mode & 1U) != 0 ? 2U : 1U;
-		verticalWords = (mode & 2U) != 0 ? 3U : 2U;
+	bool unity = (words[0] & kHVSPlaneUnity) != 0;
+	uint32_t modes[2] = {
+		(words[0] >> kHVSScale0Shift) & kHVSScaleModeMask,
+		(words[0] >> kHVSScale1Shift) & kHVSScaleModeMask,
+	};
+	uint32_t groups;
+	if (plane.spanCount == 1) {
+		groups = unity ? 0U : 1U;
+		if (!unity && modes[0] != modes[1]) {
+			return false;
+		}
 	} else {
-		horizontalWords = mode == 4 ? 1U : mode == 7 ? 2U : 0U;
-		verticalWords = mode == 5 ? 2U : mode == 6 ? 3U : 0U;
+		groups = unity ? 1U : 2U;
+		if (unity && modes[1] != 0) {
+			return false;
+		}
 	}
-	uint32_t parameters = plane.pointerIndex + 3 + (verticalWords != 0 ? 1U : 0U);
-	uint32_t end = parameters + horizontalWords + verticalWords;
-	uint32_t step = (words[0] >> kHVSListStepShift) & kHVSListStepMask;
-	if (end > step) {
+	bool vertical = false;
+	for (uint32_t i = 0; i < groups; i++) {
+		vertical = vertical || (modes[i] != 4 && modes[i] != 7);
+	}
+	uint32_t index = plane.parameterIndex + (vertical ? 1U : 0U);
+	for (uint32_t i = 0; i < groups; i++) {
+		index = piegfxHVSScaleGroup(modes[i], index, &contexts);
+	}
+	if (index > ((words[0] >> kHVSListStepShift) & kHVSListStepMask)) {
 		return false;
 	}
-	if (verticalWords != 0) {
-		*mask |= 1ULL << (end - 1);
-	}
+	*mask = contexts;
 	return true;
 }
 
@@ -558,16 +679,17 @@ piegfxHVSListMatches(PIEGfxHVSReadWord readWord, void *context, bool gen6, uint3
 			}
 			contexts = 0;
 		}
-		uint32_t pointer = UINT32_MAX;
+		uint32_t pointer = UINT32_MAX, pointers = 0;
 		if (ignoreAddresses) {
 			PIEGfxHVSPlane plane;
 			if (!piegfxHVSDecodeReference(words + index, step, gen6, version, &plane)) {
 				return false;
 			}
 			pointer = plane.pointerIndex;
+			pointers = plane.spanCount;
 		}
 		for (uint32_t word = 1; word < step; word++) {
-			if (ignoreAddresses && word == pointer) {
+			if (ignoreAddresses && word >= pointer && word - pointer < pointers) {
 				continue;
 			}
 			if ((contexts & (1ULL << word)) == 0 &&

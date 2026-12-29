@@ -12,6 +12,7 @@
 #include <time.h>
 #include "PIEGfx.h"
 #include "PIEBootFramebuffer.h"
+#include "PIEGfxMedia.h"
 
 static int report(const char *operation, kern_return_t result)
 {
@@ -246,8 +247,64 @@ static void usage(const char *name)
     fprintf(stderr, "usage: %s [info | boot | copy-info | regs REGION OFFSET COUNT | peek REGION OFFSET | wait IRQ SECONDS |\n"
         "  alloc BYTES v3d|mali|hvs|vop2 wc|cached [contig] | surface ID TARGET |\n"
         "  power v3d|mali on|off|reset|state | clock ID get|range|state|on|off|set [HZ] |\n"
-        "  console WIDTH HEIGHT rgb565|xrgb8888 | graphics 0|1 | shown | hidden | display-done]\n"
+        "  console WIDTH HEIGHT rgb565|xrgb8888 | graphics 0|1 | shown | hidden | display-done |\n"
+        "  media info | media read [OFFSET COUNT] | media space]\n"
         "wait needs an enabled hardware interrupt cause. Serialize all operations with the display or GPU owner.\n", name);
+}
+static int mediaCall(io_connect_t connection, const char *name, uint32_t selector, const uint64_t *input)
+{
+    return report(name, IOConnectCallScalarMethod(connection, selector, input, input ? 1 : 0, NULL, NULL));
+}
+static int mediaInfo(io_connect_t connection)
+{
+    PIEGfxMediaInfo info;
+    size_t size = sizeof(info);
+    kern_return_t result = IOConnectCallStructMethod(connection, kPIEGfxMediaGetInfo, NULL, 0, &info, &size);
+    if (result) return report("MediaGetInfo", result);
+    printf("decoder %u window %#" PRIx64 "+%#x start %#x clock %" PRIu64 " flags %#x space %u of %u objects %u bytes %" PRIu64
+        " stops %u %.255s\n", info.decoder, info.windowBase, info.windowLength, info.startOffset, info.clockHz, info.flags,
+        info.activeSpace, info.spaces, info.objects, info.bytes, info.stops, info.nodePath);
+    return 0;
+}
+static int mediaRead(io_connect_t connection, uint32_t offset, uint32_t count)
+{
+    for (uint32_t done = 0; done < count;) {
+        uint32_t part = count - done < 32 ? count - done : 32;
+        PIEGfxMediaRead request = { kPIEGfxMediaVersion, sizeof(request), offset + done * 4, part, { 0 } };
+        size_t size = sizeof(request);
+        kern_return_t result = IOConnectCallStructMethod(connection, kPIEGfxMediaReadRegisters, &request, sizeof(request), &request, &size);
+        if (result) return report("MediaReadRegisters", result);
+        for (uint32_t i = 0; i < part; i++)
+            printf("%s%03x: %08x%s", i % 4 ? "  " : "", request.offset + i * 4, request.values[i], i % 4 == 3 || i + 1 == part ? "\n" : "");
+        done += part;
+    }
+    return 0;
+}
+/* read turns the decoder's power on and only reads its registers. space also
+ * gives the decoder an empty address space and shows the MMU's registers. */
+static int media(io_service_t service, int argc, char **argv)
+{
+    uint64_t offset = 0, count = 272;
+    bool read = argc >= 1 && !strcmp(argv[0], "read") && (argc == 1 || (argc == 3 && number(argv[1], &offset) && number(argv[2], &count)));
+    bool space = argc == 1 && !strcmp(argv[0], "space"), query = argc == 1 && !strcmp(argv[0], "info");
+    if ((!read && !space && !query) || offset > UINT32_MAX || count > 272) return 2;
+    io_connect_t connection = IO_OBJECT_NULL;
+    if (report("open media", IOServiceOpen(service, mach_task_self(), kPIEGfxMediaClient, &connection))) return 1;
+    int status = mediaInfo(connection);
+    if (!status && read) {
+        status = mediaCall(connection, "MediaPowerOn", kPIEGfxMediaPowerOn, NULL);
+        if (!status) status = mediaRead(connection, (uint32_t)offset, (uint32_t)count);
+    } else if (!status && space) {
+        uint64_t number = 0;
+        uint32_t outputs = 1;
+        status = report("MediaCreateSpace", IOConnectCallScalarMethod(connection, kPIEGfxMediaCreateSpace, NULL, 0, &number, &outputs));
+        if (!status) status = mediaCall(connection, "MediaActivate", kPIEGfxMediaActivate, &number);
+        if (!status) status = mediaRead(connection, 0x400, 12);
+        if (!status) status = mediaInfo(connection);
+    }
+    if (!query && mediaCall(connection, "MediaPowerOff", kPIEGfxMediaPowerOff, NULL)) status = 1;
+    if (report("close", IOServiceClose(connection))) status = 1;
+    return status;
 }
 int main(int argc, char **argv)
 {
@@ -269,6 +326,14 @@ int main(int argc, char **argv)
         }
         IOObjectRelease(copy);
         return report("Copy refresh", result);
+    }
+    if (!strcmp(command, "media")) {
+        io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching(kPIEGfxControllerClass));
+        if (!service) return report("PIEGfx service", kIOReturnNotFound);
+        int status = media(service, argc - 2, argv + 2);
+        IOObjectRelease(service);
+        if (status == 2) usage(argv[0]);
+        return status ? 1 : 0;
     }
     uint32_t role = kPIEGfxMetadataClient;
     uint64_t a = 0, b = 0, c = 0;

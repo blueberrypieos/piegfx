@@ -49,6 +49,7 @@ enum {
 	kPIEGfxV3DDwellMaxMS = 1500,
 };
 
+class PIEGfxMedia;
 class PIEGfxUserClient;
 class IOSurface;
 class IOSurfaceDisplayMemory;
@@ -419,6 +420,7 @@ private:
 	bool fRetargetBoot;
 	bool fConsoleVisible;
 
+	PIEGfxMedia *fMedia;
 	IORegistryEntry *fDE33LCDNode;
 	IOMemoryMap *fDE33Maps[kPIEGfxDE33Windows];
 	DE33Guard fDE33Guards[kPIEGfxDE33MaxGuards];
@@ -606,7 +608,7 @@ private:
 	const ConsoleSnapshot *recoverDisplay(bool boot, PIEGfxMemoryObject *objects);
 	bool isBootDisplay(const ConsoleSnapshot *snapshot) const;
 	bool snapshotStorageCurrent(const ConsoleSnapshot *snapshot) const;
-	bool snapshotCoversRunning(const ConsoleSnapshot *snapshot) const;
+	bool snapshotCoversRunning(const ConsoleSnapshot *snapshot, PIEGfxScanoutFailure *failure = NULL) const;
 	bool retargetDisplay(bool boot, PIEGfxMemoryObject *objects);
 	bool blankDisplay(void);
 	bool videoConsoleAbsent(void) const;
@@ -614,13 +616,14 @@ private:
 	void invalidateRecovery(void);
 	void invalidateUnsafeRecovery(PIEGfxMemoryObject *objects);
 	bool restoreDisplaySnapshot(const ConsoleSnapshot *snapshot, bool allowStop);
-	bool waitDisplaySnapshot(const ConsoleSnapshot *snapshot);
+	bool waitDisplaySnapshot(const ConsoleSnapshot *snapshot, uint64_t limit = 0);
 	bool consoleListMatches(const ConsoleChannel &saved, uint32_t listWords,
 	    bool ignoreAddresses = false, PIEGfxHVSListCapture *difference = NULL) const;
 	bool patchSnapshotAddresses(const ConsoleSnapshot *snapshot, const PIEGfxHVSLayout &layout,
 	    uint32_t listWords);
 	bool idleForConsoleRestore(const PIEGfxHVSLayout &layout, uint32_t *controls);
-	bool displaySnapshotRunning(const ConsoleSnapshot *snapshot) const;
+	bool displaySnapshotRunning(const ConsoleSnapshot *snapshot, PIEGfxScanoutFailure *failure = NULL) const;
+	bool snapshotHolds(const ConsoleSnapshot *snapshot);
 	bool scanoutLayout(PIEGfxHVSLayout *layout, uint32_t *listWords) const;
 	uint32_t scanoutRead(uint32_t offset) const;
 	void scanoutWrite(uint32_t offset, uint32_t value);

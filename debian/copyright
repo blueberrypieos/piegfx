@@ -19,10 +19,14 @@ Files-Included:
  PIEGfxDE33Capture.cpp
  PIEGfxDevices.cpp
  PIEGfxMali.cpp
+ PIEGfxMedia.cpp
+ PIEGfxMedia.h
+ PIEGfxMediaCore.h
  PIEGfxMemoryIndex.h
  PIEGfxPieces.h
  PIEGfxPlatform.h
  PIEGfxPower.cpp
+ PIEGfxRKTable.h
  PIEGfxRecovery.cpp
  PIEGfxScanout.cpp
  PIEGfxUserClient.cpp
@@ -32,6 +36,7 @@ Files-Included:
  include/PIEBootFramebuffer.h
  include/PIEGfx.h
  include/PIEGfxHVS.h
+ include/PIEGfxMedia.h
  include/PIEVOP2.h
  tools/Makefile
  tools/piegfxctl.c

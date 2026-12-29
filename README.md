@@ -31,7 +31,7 @@ Both the kext and piegfxctl build with warnings treated as errors.
 VOP2 recovery images and helpers stay private.
 The runtime requires pieosurface 1 or later.
 
-Build and runtime kernel dependencies require 12377.121.6+pie17 or later.
+Build and runtime kernel dependencies require 12377.121.6+pie26 or later.
 The runtime also requires pie-console-copy-abi exactly 2.
 `python3 debian/update-copyright.py` regenerates the local build-input list.
 The package proof verifies that list against the build trace.
@@ -43,6 +43,7 @@ The package proof verifies that list against the build trace.
 | Metadata | `kPIEGfxMetadataClient` | Queries. Multiple connections. |
 | Display | `kPIEGfxDisplayClient` | One connection. Claims the console at open. |
 | GPU | `kPIEGfxGPUClient` | One connection. Leaves the console alone. |
+| Media | `kPIEGfxMediaClient` | One connection to the RK3566 video decoder. |
 | Copy | `kPIEGfxCopyClient` on PIEBootFramebufferController | One synchronous console-copy connection. |
 
 Display and GPU connections have separate queues, handles and register mappings.
@@ -121,6 +122,21 @@ ReleaseDisplay and service stop reject new notification ports before releasing t
 Clear an interrupt's hardware cause before acknowledging its queued event.
 The line remains masked until acknowledgement.
 A full queue retains undelivered events and keeps their lines masked.
+
+## Video decoder
+
+The Media connection drives the VDPU121 of the RK3566. See [PIEGfxMedia.h](include/PIEGfxMedia.h).
+It has its own lock, queue, handles and interrupt thread. A dead decoder leaves Display and GPU running.
+The kernel owns its MMU. Every address space has its own page tables.
+Registers are read and written by call. The MMU's registers are never writable.
+Power goes through the kernel's domain manager. A power cycle stops a decoder in any state.
+The manager proves the bus idle before it takes the power. Until then the clocks and page tables stay on.
+Another client of the power domain makes that proof impossible.
+A failed proof ends all use of the decoder until a restart. Its memory stays pinned. The system still sleeps.
+An interrupt counts only when the decoder's register tells it and a picture runs.
+What an earlier picture left is cleared before the next one starts. The decoder's own timeout needs a stop.
+Open returns Unsupported on kernels that do not manage the video domain.
+`piegfxctl media info`, `media read` and `media space` bring the decoder up step by step.
 
 ## Storage and retirement
 
@@ -238,6 +254,8 @@ Paging, faults and stalls block release in both display MMUs.
 Without NoIOMMU, both must also report idle and an empty replay buffer.
 The stopped state is checked before and after the shared register observation.
 HVS checks active and pending lists and a shared frame-retirement interval.
+It reads RGB565, 8888, 2101010, NV12, NV16, YUV420 and P010 planes, each with one to three pointers.
+A list with any other plane keeps all display storage. The target flag PlaneFormats tells clients about these formats.
 A powered V3D with its MMU disabled can reach any physical address.
 Before such storage is released, the kernel stops the GMP and waits up to about 10 ms for it to drain.
 Drained means the GMP reads back stopped, with no reads or writes counted or active and no busy configuration.
@@ -419,6 +437,7 @@ Its coverage, handoff generation, controller, port and enabled-window storage mu
 PIEGfx retains the boot console mapping with the checked image.
 A missing or mismatched image returns an error. Live registers never replace it.
 BCM2712 recovery preserves the live plane's fetch-storage fields.
+The replacement reads at most as many bytes per line as the first pointer of that plane.
 It bounds the drawing viewport, retires the old list, then publishes a linear console plane.
 Panic restoration writes a validated saved image without allocation.
 It waits only to turn off display MMU paging on RK3566.

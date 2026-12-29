@@ -509,7 +509,7 @@ PIEGfxController::captureDisplaySnapshot(ConsoleSnapshot *snapshot, bool boot,
 				if (boot) {
 					uint64_t physical = 0, last = 0;
 					uint64_t length = (uint64_t)plane.stride * plane.height;
-					bool inBoot = piegfxHVSDecodeReference(saved.words + start, step, gen6, version, &plane) &&
+					bool inBoot = plane.console && piegfxHVSDecodeReference(saved.words + start, step, gen6, version, &plane) &&
 					    plane.address <= UINT64_MAX - length &&
 					    RPiCPUAddress(fDisplayNode, plane.address, &physical) &&
 					    RPiCPUAddress(fDisplayNode, plane.address + length - 1, &last) &&
@@ -521,7 +521,7 @@ PIEGfxController::captureDisplaySnapshot(ConsoleSnapshot *snapshot, bool boot,
 					    plane.format == fBootVideo.v_depth) {
 						snapshot->verified = true;
 					}
-				} else if (plane.address == fConsoleBusAddress && plane.width == fConsoleVideo.v_width &&
+				} else if (plane.console && plane.address == fConsoleBusAddress && plane.width == fConsoleVideo.v_width &&
 				    plane.height == fConsoleVideo.v_height && plane.stride == fConsoleVideo.v_rowBytes &&
 				    plane.format == fConsoleVideo.v_depth) {
 					snapshot->verified = true;
@@ -703,7 +703,7 @@ PIEGfxController::stopConsole(bool reclaim)
 			retireRetainedMemory();
 		}
 		fConsoleScanoutRetained = !retireConsoleBuffer(true);
-		if (!snapshotCoversRunning(boot) || !displaySnapshotRunning(boot)) {
+		if (!snapshotHolds(boot)) {
 			boot = NULL;
 		}
 		if (!prepareDisplayConsole(true, boot)) {

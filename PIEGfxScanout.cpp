@@ -11,6 +11,7 @@
 
 static const uint32_t kScanoutTimeoutMS = 125;
 static const uint32_t kScanoutMaximumMS = 1000;
+static const uint32_t kSnapshotLooksMS = 250;
 static const uint32_t kAllChannels = (1U << kPIEGfxMaxConsoleChannels) - 1;
 
 static uint32_t
@@ -244,23 +245,26 @@ PIEGfxController::listReferences(const uint32_t *words, uint32_t count,
 			}
 			return true;
 		}
-		uint64_t length = (uint64_t)plane.stride * plane.height;
-		if (failure != NULL) {
-			failure->planeBus = plane.address;
-			failure->planeLength = length;
-		}
-		if (plane.address > UINT64_MAX - length) {
+		for (uint32_t i = 0; i < plane.spanCount; i++) {
+			const PIEGfxHVSSpan &span = plane.spans[i];
+			uint64_t length = (uint64_t)span.stride * span.rows;
 			if (failure != NULL) {
-				failure->reason = "plane-range-overflow";
+				failure->planeBus = span.address;
+				failure->planeLength = length;
 			}
-			return true;
-		}
-		if (observation != NULL && !observation->record(plane.address, length, true)) {
-			return true;
-		}
-		for (PIEGfxMemoryObject *object = objects; object != NULL; object = single ? NULL : object->next) {
-			if (!object->console && memoryOverlaps(object, plane.address, length, failure)) {
+			if (span.address > UINT64_MAX - length) {
+				if (failure != NULL) {
+					failure->reason = "plane-range-overflow";
+				}
 				return true;
+			}
+			if (observation != NULL && !observation->record(span.address, length, true)) {
+				return true;
+			}
+			for (PIEGfxMemoryObject *object = objects; object != NULL; object = single ? NULL : object->next) {
+				if (!object->console && memoryOverlaps(object, span.address, length, failure)) {
+					return true;
+				}
 			}
 		}
 		index += step;
@@ -762,7 +766,7 @@ PIEGfxController::consoleListMatches(const ConsoleChannel &saved, uint32_t listW
 }
 
 bool
-PIEGfxController::displaySnapshotRunning(const ConsoleSnapshot *snapshot) const
+PIEGfxController::displaySnapshotRunning(const ConsoleSnapshot *snapshot, PIEGfxScanoutFailure *failure) const
 {
 	PIEGfxHVSLayout layout;
 	uint32_t listWords;
@@ -773,17 +777,63 @@ PIEGfxController::displaySnapshotRunning(const ConsoleSnapshot *snapshot) const
 	for (uint32_t i = 0; i < snapshot->channelCount; i++) {
 		const ConsoleChannel &saved = snapshot->channels[i];
 		uint32_t channel = saved.channel;
-		if (scanoutRead(layout.controlBase + channel * layout.controlStride) != saved.control ||
-		    (scanoutRead(layout.activeBase + channel * layout.activeStride) & layout.headMask) != saved.head ||
-		    (scanoutRead(layout.headBase + channel * layout.headStride) & layout.headMask) != saved.head ||
-		    !consoleListMatches(saved, listWords) ||
-		    scanoutRead(layout.controlBase + channel * layout.controlStride) != saved.control ||
-		    (scanoutRead(layout.activeBase + channel * layout.activeStride) & layout.headMask) != saved.head ||
-		    (scanoutRead(layout.headBase + channel * layout.headStride) & layout.headMask) != saved.head) {
+		for (unsigned pass = 0; pass < 2; pass++) {
+			uint32_t control = scanoutRead(layout.controlBase + channel * layout.controlStride);
+			uint32_t active = scanoutRead(layout.activeBase + channel * layout.activeStride) & layout.headMask;
+			uint32_t head = scanoutRead(layout.headBase + channel * layout.headStride) & layout.headMask;
+			PIEGfxHVSListCapture list = {};
+			bool same = control == saved.control && active == saved.head && head == saved.head;
+			if (same && (pass != 0 || consoleListMatches(saved, listWords, false, &list))) {
+				continue;
+			}
+			if (failure != NULL) {
+				failure->reason = same ? "list" : "registers";
+				failure->channel = channel;
+				failure->nextControl = control;
+				failure->nextActive = active;
+				failure->nextPending = head;
+				failure->word = list.word;
+				failure->capturedValue = list.value;
+				failure->rereadValue = list.reread;
+			}
 			return false;
 		}
 	}
 	return true;
+}
+
+bool
+PIEGfxController::snapshotHolds(const ConsoleSnapshot *snapshot)
+{
+	if (snapshot == NULL) {
+		return false;
+	}
+	PIEGfxScanoutFailure first = {};
+	first.reason = "storage";
+	if (snapshotCoversRunning(snapshot, &first) && displaySnapshotRunning(snapshot, &first)) {
+		return true;
+	}
+	uint64_t deadline;
+	clock_interval_to_deadline(kSnapshotLooksMS, kMillisecondScale, &deadline);
+	uint32_t looks = 1;
+	bool holds = false, moving = true;
+	while (!holds && moving) {
+		IOSleep(1);
+		uint64_t now = mach_absolute_time();
+		if (now >= deadline) {
+			break;
+		}
+		looks++;
+		if (snapshotCoversRunning(snapshot) && displaySnapshotRunning(snapshot)) {
+			moving = waitDisplaySnapshot(snapshot, deadline - now);
+			holds = moving && snapshotCoversRunning(snapshot) && displaySnapshotRunning(snapshot);
+		}
+	}
+	IOLog("PIEGfx: display state %.8s after %u looks; first %.12s channel=%u active=%u pending=%u\n",
+	    holds ? "holds" : "lost", looks, first.reason, first.channel, first.nextActive, first.nextPending);
+	IOLog("PIEGfx: first look control=%08x word=%u value=%08x reread=%08x\n",
+	    first.nextControl, first.word, first.capturedValue, first.rereadValue);
+	return holds;
 }
 
 bool
@@ -852,10 +902,12 @@ PIEGfxController::patchSnapshotAddresses(const ConsoleSnapshot *snapshot, const 
 			if (!piegfxHVSDecodeReference(saved.words + index, saved.count - index, false, 0, &plane)) {
 				return false;
 			}
-			uint32_t word = index + plane.pointerIndex;
-			uint32_t offset = kHVSListOffset + (saved.head + word) * sizeof(uint32_t);
-			if (scanoutRead(offset) != saved.words[word]) {
-				scanoutWrite(offset, saved.words[word]);
+			for (uint32_t span = 0; span < plane.spanCount; span++) {
+				uint32_t word = index + plane.pointerIndex + span;
+				uint32_t offset = kHVSListOffset + (saved.head + word) * sizeof(uint32_t);
+				if (scanoutRead(offset) != saved.words[word]) {
+					scanoutWrite(offset, saved.words[word]);
+				}
 			}
 			index += (saved.words[index] >> kHVSListStepShift) & kHVSListStepMask;
 		}
@@ -927,7 +979,7 @@ PIEGfxController::restoreDisplaySnapshot(const ConsoleSnapshot *snapshot, bool a
 }
 
 bool
-PIEGfxController::waitDisplaySnapshot(const ConsoleSnapshot *snapshot)
+PIEGfxController::waitDisplaySnapshot(const ConsoleSnapshot *snapshot, uint64_t limit)
 {
 	PIEGfxHVSLayout layout;
 	uint32_t listWords;
@@ -937,6 +989,12 @@ PIEGfxController::waitDisplaySnapshot(const ConsoleSnapshot *snapshot)
 	uint32_t frames[kPIEGfxMaxConsoleChannels];
 	PIEGfxHVSFrameWait wait;
 	startFrameWait(layout, &wait, frames);
+	if (limit != 0 && limit < wait.maximum) {
+		wait.maximum = limit;
+		if (wait.minimum > limit) {
+			wait.minimum = limit;
+		}
+	}
 	for (;;) {
 		bool running = displaySnapshotRunning(snapshot);
 		bool latched = running, expired = false;

@@ -12,7 +12,7 @@ override O := $(abspath $(O))
 
 all: $(O)/piegfxctl
 
-$(O)/piegfxctl.o: piegfxctl.c ../include/PIEGfx.h ../include/PIEBootFramebuffer.h Makefile
+$(O)/piegfxctl.o: piegfxctl.c ../include/PIEGfxMedia.h ../include/PIEGfx.h ../include/PIEBootFramebuffer.h Makefile
 	@test -n "$(PIE_SDK)" || { echo 'Set PIE_SDK to the PIE SDK.' >&2; exit 1; }
 	@mkdir -p $(@D)
 	PIE_SDKROOT=$(PIE_SDK) $(PIE_CC) -arch arm64 -mmacosx-version-min=26.5 \

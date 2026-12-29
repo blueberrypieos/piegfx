@@ -158,6 +158,12 @@
  * deciding whether to retry. Release storage only after DE33GetState reports
  * its replacement token retired.
  *
+ * The PlaneFormats flag of target HVS says which planes the release check and
+ * the recovery can read: RGB565, the 8888 and 2101010 formats in both channel
+ * orders, NV12, NV16, YUV420 and, on BCM2712, P010. Without the flag show only
+ * RGB565, XRGB8888 and ARGB8888. While any other plane is in a list, every
+ * release of storage that the HVS can reach returns Busy.
+ *
  * The MaliAddressSpaces extension is offered to GPU connections with a
  * prepared Mali. With it, ReleaseMaliMemoryBatch releases Mali storage while
  * other address spaces, or the one that used it, stay live. Each entry names
@@ -262,6 +268,7 @@ enum {
     kPIEGfxTargetAvailable = 1U << 0,
     kPIEGfxTargetRetirementReady = 1U << 1,
     kPIEGfxTargetReachVerified = 1U << 2,
+    kPIEGfxTargetPlaneFormats = 1U << 3,
 };
 
 enum {
