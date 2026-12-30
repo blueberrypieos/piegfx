@@ -469,6 +469,8 @@ private:
 	void logSharedInterrupts(void);
 	bool discoverPower(void);
 	bool discoverMali(void);
+	bool simplePicture(void) const;
+	void publishDisplayRotation(IORegistryEntry *root);
 	bool prepareMali(void);
 	bool initializeVOP2(void);
 	bool loadBootDisplay(void);

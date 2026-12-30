@@ -364,6 +364,30 @@ PIEGfxController::allowedNode(IORegistryEntry *node) const
 }
 
 bool
+PIEGfxController::simplePicture(void) const
+{
+	return fSoC == kPIEGfxSoCSM8250 || fSoC == kPIEGfxSoCMT8189;
+}
+
+void
+PIEGfxController::publishDisplayRotation(IORegistryEntry *root)
+{
+	IORegistryIterator *iterator = IORegistryIterator::iterateOver(root, gIODTPlane, kIORegistryIterateRecursively);
+	IORegistryEntry *node;
+	while (iterator != NULL && (node = iterator->getNextObject()) != NULL) {
+		if (!hasCompatible(node, "pie,sm8250-dpu") || !isEnabled(node)) {
+			continue;
+		}
+		uint32_t degrees;
+		if (getWord(node, "rotation", &degrees) && degrees < 360 && degrees % 90 == 0) {
+			setProperty(kPIEGfxDisplayRotationKey, degrees, 32);
+		}
+		break;
+	}
+	OSSafeReleaseNULL(iterator);
+}
+
+bool
 PIEGfxController::discoverDevices(void)
 {
 	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
@@ -378,6 +402,15 @@ PIEGfxController::discoverDevices(void)
 		fSoC = kPIEGfxSoCRK3566;
 	} else if (hasCompatible(root, "allwinner,sun50i-h700")) {
 		fSoC = kPIEGfxSoCH700;
+	} else if (hasCompatible(root, "qcom,sm8250")) {
+		fSoC = kPIEGfxSoCSM8250;
+	} else if (hasCompatible(root, "mediatek,mt8189")) {
+		fSoC = kPIEGfxSoCMT8189;
+	}
+	if (simplePicture()) {
+		publishDisplayRotation(root);
+		root->release();
+		return true;
 	}
 	for (unsigned i = 0; i < sizeof(sBoards) / sizeof(sBoards[0]); i++) {
 		if (fSoC == sBoards[i].soc && hasCompatible(root, sBoards[i].compatible)) {

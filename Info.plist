@@ -35,6 +35,8 @@
 				<string>rockchip,rk3568-mali</string>
 				<string>allwinner,sun50i-h616-mali</string>
 				<string>arm,mali-bifrost</string>
+				<string>qcom,adreno-650.2</string>
+				<string>mediatek,mt8189-mali</string>
 			</array>
 		</dict>
 	</dict>

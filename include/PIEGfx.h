@@ -218,6 +218,21 @@
  * frees nothing. New storage is refused until enough is released. One buffer
  * or import stays at most kPIEGfxClientMemoryLimit. A kernel without this
  * method returns Unsupported.
+ *
+ * On the SM8250 and the MT8189 only Metadata and Copy open. Display and GPU
+ * return NotReady, and there are no regions, interrupts or targets.
+ * The controller has the number property kPIEGfxDisplayRotationKey when the
+ * device tree says how the panel is mounted: 0, 90, 180 or 270 degrees
+ * counter-clockwise, as "rotation" of the panel binding. With 270 the panel's
+ * left side is up. Turn the picture clockwise by the same angle, so that it is
+ * upright.
+ *
+ * Reserved numbers belong to drivers that this version does not have. Methods
+ * return Unsupported, and the extensions are never granted. Do not use them
+ * for anything else. OVL is the MT8189's display, Adreno and DPU are the
+ * SM8250's GPU and display. Methods 36 to 40 and extension bits 4 and 5 are
+ * taken for sound, HDMI and Y'CbCr windows. PIEGPU_USER_ADRENO of piegpu is
+ * 64, and 32 is video.
  */
 
 #define kPIEGfxControllerClass          "PIEGfxController"
@@ -261,6 +276,8 @@ enum {
 	kPIEGfxSoCBCM2712 = 2712,
 	kPIEGfxSoCRK3566 = 3566,
 	kPIEGfxSoCH700 = 700,
+	kPIEGfxSoCSM8250 = 8250,
+	kPIEGfxSoCMT8189 = 8189,
 };
 
 enum {
@@ -425,6 +442,32 @@ enum {
     kPIEGfxNoncoherent = 0,
     kPIEGfxCoherent = 1,
 };
+
+enum {
+	kPIEGfxOVLSubmit = 41,
+	kPIEGfxOVLGetState = 42,
+	kPIEGfxAdrenoZap = 43,
+	kPIEGfxAdrenoTable = 44,
+	kPIEGfxAdrenoFlush = 45,
+	kPIEGfxAdrenoGetState = 46,
+	kPIEGfxDPUSubmit = 47,
+	kPIEGfxDPUGetState = 48,
+	kPIEGfxReservedMethodFirst = kPIEGfxOVLSubmit,
+	kPIEGfxReservedMethodEnd = 49,
+	kPIEGfxTargetOVL = 5,
+	kPIEGfxTargetAdreno = 6,
+	kPIEGfxTargetDPU = 7,
+	kPIEGfxExtensionOVL = 1U << 6,
+	kPIEGfxExtensionAdreno = 1U << 7,
+	kPIEGfxExtensionDPU = 1U << 8,
+	kPIEGfxExtensionsReserved = kPIEGfxExtensionOVL | kPIEGfxExtensionAdreno | kPIEGfxExtensionDPU,
+	kPIEGfxReleaseCauseAdrenoRetirement = 12,
+	kPIEGfxReleaseCauseAdrenoPageTable = 13,
+	kPIEGfxReleaseCauseAdrenoFlush = 14,
+};
+
+#define kPIEGfxDisplayRotationKey "PIEDisplayRotation"
+
 typedef struct {
     uint32_t device, roles;
     uint64_t dmaAddressMask;
@@ -740,6 +783,10 @@ static_assert(sizeof(PIEGfxSegments) == 2088, "PIEGfxSegments ABI");
 static_assert(sizeof(PIEGfxConsoleModeRequest) == 16, "PIEGfxConsoleModeRequest ABI");
 static_assert(sizeof(PIEGfxConsoleMode) == 72, "PIEGfxConsoleMode ABI");
 static_assert(sizeof(PIEGfxConsoleSnapshotInfo) == 16, "PIEGfxConsoleSnapshotInfo ABI");
+static_assert((int)kPIEGfxMethodCount <= (int)kPIEGfxReservedMethodFirst, "PIEGfx reserved methods");
+static_assert((int)kPIEGfxExtendedTargetCount <= (int)kPIEGfxTargetOVL, "PIEGfx reserved targets");
+static_assert(((uint32_t)kPIEGfxExtensionsKnown & (uint32_t)kPIEGfxExtensionsReserved) == 0, "PIEGfx reserved extensions");
+static_assert((int)kPIEGfxReleaseCauseCount <= (int)kPIEGfxReleaseCauseAdrenoRetirement, "PIEGfx reserved causes");
 #else
 _Static_assert(sizeof(PIEGfxBootMode) == 168, "PIEGfxBootMode ABI");
 _Static_assert(sizeof(PIEGfxInfo) == 128, "PIEGfxInfo ABI");
@@ -768,6 +815,10 @@ _Static_assert(sizeof(PIEGfxSegments) == 2088, "PIEGfxSegments ABI");
 _Static_assert(sizeof(PIEGfxConsoleModeRequest) == 16, "PIEGfxConsoleModeRequest ABI");
 _Static_assert(sizeof(PIEGfxConsoleMode) == 72, "PIEGfxConsoleMode ABI");
 _Static_assert(sizeof(PIEGfxConsoleSnapshotInfo) == 16, "PIEGfxConsoleSnapshotInfo ABI");
+_Static_assert((int)kPIEGfxMethodCount <= (int)kPIEGfxReservedMethodFirst, "PIEGfx reserved methods");
+_Static_assert((int)kPIEGfxExtendedTargetCount <= (int)kPIEGfxTargetOVL, "PIEGfx reserved targets");
+_Static_assert(((uint32_t)kPIEGfxExtensionsKnown & (uint32_t)kPIEGfxExtensionsReserved) == 0, "PIEGfx reserved extensions");
+_Static_assert((int)kPIEGfxReleaseCauseCount <= (int)kPIEGfxReleaseCauseAdrenoRetirement, "PIEGfx reserved causes");
 #endif
 
 #endif

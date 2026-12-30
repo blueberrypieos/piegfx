@@ -290,6 +290,8 @@ PIEGfxController::start(IOService *provider)
         }
     } else if (fSoC == kPIEGfxSoCH700) {
         initializeDE33();
+    } else if (simplePicture()) {
+        IOLog("PIEGfx: SoC=%u: console copy only\n", fSoC);
     } else if (!initializeConsole()) return false;
 	registerService();
 	IOLog("PIEGfx: SoC=%u, %u regions, %u interrupts\n", fSoC, fRegionCount, fInterruptCount);
@@ -450,6 +452,9 @@ PIEGfxController::newUserClient(task_t task, void *securityID, UInt32 type,
 			}
 			fGate->commandSleep(fMethodActive ? (void *)&fMethodActive : (void *)&fActiveCalls, THREAD_UNINT);
 		}
+        if (type != kPIEGfxMetadataClient && simplePicture()) {
+            return kIOReturnNotReady;
+        }
         if (type == kPIEGfxDisplayClient && !displayReady()) {
             return kIOReturnNotReady;
         }
@@ -899,6 +904,7 @@ PIEGfxController::clockMethod(uint32_t selector, IOExternalMethodArguments *args
 {
     uint64_t clock = args->scalarInput[0];
     if (clock >= kPIEGfxClockCount) return kIOReturnBadArgument;
+    if (simplePicture()) return kIOReturnUnsupported;
     static const uint32_t ids[] = { 4, 5, 13, 14, 16 };
     if (selector == kPIEGfxClockSetState) {
         uint64_t enabled = args->scalarInput[1];

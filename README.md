@@ -5,6 +5,8 @@
 
 PIEGfx.kext supplies administrator display and GPU access on PIE.
 It supports BCM2711, BCM2712, RK3566 and H700.
+On the SM8250 and the MT8189 it touches no graphics registers.
+Only Metadata and Copy open there, and pie-gpud copies its pictures to the console.
 The bundle version and public ABI version are 1.
 Native display programming and GPU scheduling belong to pie-gpud.
 Input belongs to pieinput.
@@ -13,7 +15,7 @@ Input belongs to pieinput.
 
 Use pietoolchain-host 0.3.3 or later and pietoolchain-sdk 0.3.6 or later.
 The development root needs kernel development files and pieosurface-dev 1 or later.
-The workflow uses workflows v8.
+The workflow uses workflows v18.
 
 ```
 make KERNEL_DEV=KERNEL_DEV_ROOT PIE_SDK=PIE_SDK_ROOT O=build

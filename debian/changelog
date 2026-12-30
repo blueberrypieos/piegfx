@@ -1,3 +1,14 @@
+piegfx (7) blueberry-pie-os; urgency=medium
+
+  * Start on boards with the SM8250 and the MT8189. PIEGfx touches no
+    graphics registers there and refuses display and GPU connections, so
+    pie-gpud copies its pictures to the console.
+  * Tell with PIEDisplayRotation how far the panel is turned in its case, as
+    the device tree of an SM8250 board says.
+  * Reserve the numbers for the display and GPU drivers of both in PIEGfx.h.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Mon, 28 Dec 2026 07:38:32 +0000
+
 piegfx (6) blueberry-pie-os; urgency=medium
 
   * Add the media connection for the RK3566's video decoder, with its
