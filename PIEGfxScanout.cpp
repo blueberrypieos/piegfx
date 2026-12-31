@@ -558,6 +558,7 @@ PIEGfxController::retireScanoutBatch(PIEGfxScanoutBatch *batch)
 	}
     if (fSoC == kPIEGfxSoCRK3566) return fVOP2Ready ? retireVOP2Batch(batch) : 0;
     if (fSoC == kPIEGfxSoCH700) return retireDE33Batch(batch);
+    if (fSoC == kPIEGfxSoCMT8189) return retireOVLBatch(batch);
 	if (batch->observation != NULL) {
 		if (batch->observation->attempted) {
 			return unreferencedBuffers(batch);
@@ -1079,7 +1080,7 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
     for (uint32_t i = 0; i < batch->count; i++) {
         PIEGfxMemoryObject *object = batch->objects[i];
         uint32_t engines = object->engineMask();
-        if (!engines || (engines & ~((1U << kPIEGfxExtendedTargetCount) - 1U))) {
+        if (!engines || (engines & ~((1U << kPIEGfxTargetLimit) - 1U))) {
             safe &= ~(1ULL << i);
             batch->causes[i] = kPIEGfxReleaseCauseEngines;
             continue;
@@ -1115,7 +1116,7 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
             }
         }
     }
-    uint32_t flushed = 0, failed = 0;
+    uint32_t flushed = 0, failed = 0, adrenoFlushed = 0;
     IOLockLock(fRegisterLock);
     for (uint32_t i = 0; i < batch->count; i++) {
         if (!(safe & (1ULL << i))) continue;
@@ -1134,6 +1135,7 @@ PIEGfxController::retireMemoryBatch(PIEGfxScanoutBatch *batch, PIEGfxScanoutFail
             else busy = batch->named ? maliSpaceReferences(object, batch->spaces[i], &flushed, &failed, &failure) :
                 maliMemoryReferences(object, &failure);
         }
+        if (!busy && (engines & (1U << kPIEGfxTargetAdreno))) busy = adrenoMemoryReferences(object, &adrenoFlushed, &failure);
         if (busy) {
             safe &= ~(1ULL << i);
             batch->causes[i] = (uint8_t)failure.cause;

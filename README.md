@@ -5,8 +5,8 @@
 
 PIEGfx.kext supplies administrator display and GPU access on PIE.
 It supports BCM2711, BCM2712, RK3566 and H700.
-On the SM8250 and the MT8189 it touches no graphics registers.
-Only Metadata and Copy open there, and pie-gpud copies its pictures to the console.
+On the SM8250 it supports the Adreno 650. The daemon copies pictures to the console.
+On the MT8189 it supports the Mali-G57 and overlay unit 0.
 The bundle version and public ABI version are 1.
 Native display programming and GPU scheduling belong to pie-gpud.
 Input belongs to pieinput.
@@ -25,7 +25,7 @@ make KERNEL_DEV=KERNEL_DEV_ROOT PIE_SDK=PIE_SDK_ROOT O=build DESTDIR=STAGING_ROO
 `PIETOOLCHAIN` defaults to `/usr/lib/pietoolchain`.
 `KERNEL_DEV` defaults to `/var/lib/pietoolchain/cross-root`.
 The build combines the SDK and development root under `O/sdk`.
-`kext.mk` checks the BCM2711, BCM2712, RK3566 and H700 symbol sets.
+`kext.mk` checks the BCM2711, BCM2712, RK3566, H700, SM8250 and MT8189 symbol sets.
 Both the kext and piegfxctl build with warnings treated as errors.
 
 `piegfx` installs the kext and piegfxctl.
@@ -33,7 +33,7 @@ Both the kext and piegfxctl build with warnings treated as errors.
 VOP2 recovery images and helpers stay private.
 The runtime requires pieosurface 1 or later.
 
-Build and runtime kernel dependencies require 12377.121.6+pie26 or later.
+Build and runtime kernel dependencies require 12377.121.6+pie33 or later.
 The runtime also requires pie-console-copy-abi exactly 2.
 `python3 debian/update-copyright.py` regenerates the local build-input list.
 The package proof verifies that list against the build trace.
@@ -79,6 +79,10 @@ If the range query returns Busy, the next Mali query or power request retries pr
 Power and clock checks use that qualified rate.
 An invalid range leaves the GPU unavailable and returns a preparation error.
 The qualified fixed rates are 200 MHz on the RG353V, 198 MHz on the Miyoo Flip and 432 MHz on H700.
+The MT8189 uses a noncoherent 36-bit Mali target.
+Its clock range gives the highest rate the supply allows, up to 772 MHz.
+The kernel can slow a hot GPU or defer another raise for five seconds.
+A successful request can leave the GPU at its present rate. ClockGet reports that rate.
 H700 needs a kernel implementing managed GPU power in place of the stubs.
 Copy uses the console binding's width, height and row bytes on portrait panels.
 An absent VO domain is optional for Copy and acquires no power reference.
@@ -101,6 +105,8 @@ Hardware connections see only their role's resources and targets.
 | Mali release | 33 | ReleaseMaliMemoryBatch |
 | GPU suspend | 34 | GPUSuspendAck |
 | Memory limit | 35 | MemoryLimit |
+| MT8189 display | 41–42 | OVLSubmit, OVLGetState |
+| Adreno | 43–46 | AdrenoZap, AdrenoTable, AdrenoFlush, AdrenoGetState |
 
 See [PIEGfx.h](include/PIEGfx.h) for fixed-width structures and usage constraints.
 Memory type 0 maps the event queue.
@@ -178,6 +184,13 @@ The command is never written while the space is active.
 If the space stays active, or UNLOCK times out, the kernel revokes the Mali register mappings.
 This happens for every stuck space, also after an earlier Mali fault.
 The other release calls prove the whole Mali idle: off and retired, or no space programmed and no job.
+
+## MT8189 system suspend
+
+On the MT8189, PIEGfx holds a driver assertion against idle and requested sleep
+from start to stop, even when Copy drives the panel. The kernel can still sleep
+on low battery or a thermal warning. The display has no resume support.
+GPUSuspend is only available on the RK3566.
 
 ## RK3566 system suspend
 
@@ -321,10 +334,10 @@ A zero rate alone does not establish whether the clock is enabled.
 Every Pi clock reply must name the requested clock, or the call returns BadMessageID.
 ClockSet returns NotResponding when the reply carries rate 0. ClockGet reports a zero rate as it is.
 Display-role clock-off requests are refused because the console may use them.
-RK3566 and H700 return Unsupported for ClockSetState.
+RK3566, H700 and MT8189 return Unsupported for ClockSetState.
 Use piegfxctl clock N on, off or state to set or query the state.
 The get command also prints the state flags. Unknown state prints unknown.
-The Mali path uses the kernel's qualified fixed clock profile.
+RK3566 and H700 use the kernel's qualified fixed Mali clock profile.
 The kernel owns domain transitions and the clock profile.
 RK3566 also retains a supply vote. H700 leaves the fixed shared supply unchanged.
 Mali off resets the GPU, which stops its jobs, and checks the job slots and address spaces before releasing PD_GPU.
@@ -490,6 +503,83 @@ Replaced storage retires at the vblank that applies the plan.
 Release checks the tracked live and retiring spans and decodes all 16 hardware layer slots, then checks SRAM C again.
 Close restores the captured console image in the blanking window, waits for it to settle and releases ownership.
 Copy is the fallback when the DE33 profile is not captured.
+
+## Adreno 650 on the SM8250
+
+PIEGfx offers the GPU by default. Use the boot argument `piegfx_adreno=0` to disable it.
+The device tree must enable the GPU, its management unit and the translation unit.
+The first range of the management unit must end before the clock controller at `0x3D90000`.
+If discovery fails, console Copy and panel rotation remain available.
+
+`GetInfoExtended` lists target 6 for Metadata and GPU.
+Negotiate `kPIEGfxExtensionAdreno` on the GPU connection.
+The kernel controls the clocks, power domains, address translation and secure firmware calls.
+The client supplies page tables and the zap shader. It loads the other firmware itself.
+See [PIEGfx.h](include/PIEGfx.h) for the call order.
+The GPU runs at its lowest speed. Reset is unsupported.
+
+With the GPU service stopped, `piegfxctl adreno state` shows power, the last power step,
+the zap result and the last translation fault.
+`piegfxctl adreno power` turns power on and off once without running a job.
+Give it a count from 1 to 100000 to repeat. It stops at the first error or new fault.
+Let it finish. If Ctrl-C ends it while power is on, the GPU stays off until the system starts again.
+
+Stop the management unit, turn power off, then close the GPU connection.
+If the connection ends with power on, the kernel takes back the mappings.
+It halts the command processor and resets the management unit.
+It stops the bus from the cores outwards, then cuts off memory and power.
+The waits take at most about half a second.
+The log gives the halt times and a mask of missing replies.
+If neither isolation nor power loss is confirmed, the kernel keeps the memory.
+After this forced stop the GPU stays off until the system starts again.
+Power off waits up to 5 ms for the cores to lose power.
+If they still have power, it takes the same steps.
+The GPU can then start again if the bus replied and memory and power are off.
+A late vote or cores that give no reply do not keep it off.
+If it stays off, power off returns NotPermitted.
+The log says so. Reloading the extension does not clear the restriction.
+The same holds after a secure firmware call that does not finish in two seconds.
+The kernel then keeps the zap shader's header buffer.
+The log shows the state of the cores and the votes for the first eight times power goes off.
+
+## MT8189 display
+
+On the Lenovo Chrome 14M8911 the boot console feeds the panel through overlay unit 0.
+PIEGfx uses the enabled mediatek,mt8189-disp-ovl node with one register range and one interrupt.
+The panel link has no separate range in the board description.
+PIEGfx checks its timing at 0x14017000 on this board only.
+It leaves the panel timing, clocks and routing alone.
+It acknowledges panel underflow and counts it in OVLGetState.
+Clients cannot map the overlay registers or use register calls on them.
+
+Only the boot console alone at 1920 by 1200 and 60 Hz qualifies.
+PIEGfx checks the layer, address, stride and panel timing.
+It checks again after two frame starts before taking ownership.
+It cannot read the pixel clock.
+A missing or unexpected unit, a different panel mode or an unavailable interrupt leaves Copy in place.
+The GPU can still open. After a failed Display open the kernel waits up to 200 ms for two frame ends.
+It then gives the console back to Copy. Copy may need another try.
+If the frame ends do not come, the next Display open tries again.
+
+GetInfoExtended lists OVL as target 5. Negotiate extension bit 6 on the Display connection.
+Use OVLGetState for the generation and ownership. Use increasing nonzero tokens with OVLSubmit.
+A full plan has a full-screen XRGB8888 primary, two optional overlays and an optional HUD.
+The overlays and HUD accept XRGB8888 or premultiplied ARGB8888.
+All planes are unscaled and fit the screen. There is no 10-bit or AFBC support.
+Storage must be one physically contiguous segment below 4 GiB.
+A HUD-only plan keeps the primary and both overlays from the last full plan.
+
+Writes start on lines 2 through 1183.
+A layer that goes off loses its source bit first, then its fetch enable and address.
+A layer that comes on gets its address and size first, then its fetch enable, then its source bit.
+A layer that changes its size or pitch goes off and on again in the same write.
+If a frame starts in between, the layer is missing for one frame. A new address alone keeps it on.
+The frame-start interrupt applies the plan and retires the storage it replaced.
+A late write counts in missedWindows and waits one more frame. The log names the first eight.
+Close first shows the console alone, then restores the disabled layers.
+An unexpected register change or a failed restore latches a fault.
+PIEGfx refuses further plans and holds native ownership and Display storage.
+After a fault the console and Copy cannot return until reboot.
 
 ## Common console copies
 

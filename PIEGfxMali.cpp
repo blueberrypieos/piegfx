@@ -61,6 +61,7 @@ PIEGfxController::discoverMali(void)
 	}
 	if (fMaliPrepareError == kIOReturnSuccess) {
 		fMaliMapping = fSoC == kPIEGfxSoCH700 ? maliMap(fMaliNode, 0x01800000, 0x40000) :
+		    fSoC == kPIEGfxSoCMT8189 ? maliMap(fMaliNode, 0x13000000, 0x4000) :
 		    maliMap(fMaliNode, 0xfde60000, 0x4000);
 		if (fMaliMapping == NULL) {
 			fMaliPrepareError = kIOReturnNotReady;
@@ -136,7 +137,8 @@ PIEGfxController::maliClockValid(bool *fault) const
 	bool valid = result == kIOReturnSuccess &&
 	    clock.version == PIE_RK_GRAPHICS_VERSION && clock.size == sizeof(clock) &&
 	    clock.reserved == 0 && clock.minimum_hz == fMaliRate && clock.maximum_hz == fMaliRate && clock.step_hz == 0 &&
-	    (clock.flags & PIE_RK_CLOCK_CURRENT_KNOWN) != 0 && clock.current_hz == fMaliRate;
+	    (clock.flags & PIE_RK_CLOCK_CURRENT_KNOWN) != 0 && (clock.current_hz == fMaliRate ||
+	    (fSoC == kPIEGfxSoCMT8189 && clock.current_hz != 0 && clock.current_hz < fMaliRate));
 	if (!valid) {
 		maliGetPowerState(&state, fault);
 	}
@@ -485,6 +487,9 @@ PIEGfxController::maliPowerMethod(uint32_t operation)
 bool
 PIEGfxController::retireGPU(void)
 {
+	if (fAdreno != NULL) {
+		return retireAdreno();
+	}
 	if (fMaliNode == NULL) {
 		return retireV3D();
 	}
@@ -504,6 +509,9 @@ PIEGfxController::releaseMali(void)
 IOReturn
 PIEGfxController::message(UInt32 type, IOService *provider, void *argument)
 {
+	if (fSoC == kPIEGfxSoCMT8189 && (type == PIE_RK_GPU_MESSAGE_SUSPEND || type == PIE_RK_GPU_MESSAGE_RESUME)) {
+		return kIOReturnUnsupported;
+	}
 	if (type == PIE_RK_GPU_MESSAGE_SUSPEND) {
 		return gpuSuspend();
 	}

@@ -16,14 +16,14 @@ TARGET := -arch arm64 -mcpu=generic -mmacosx-version-min=26.5
 CFLAGS ?= $(TARGET) -Os -g
 LDFLAGS ?= $(TARGET)
 SDKDIR := $(O)/sdk
-KEXT_SOURCES := PIEGfxVOP2.cpp PIEBootFramebuffer.cpp PIEGfxController.cpp PIEGfxDevices.cpp PIEGfxUserClient.cpp PIEGfxBuffers.cpp PIEGfxPower.cpp PIEGfxConsole.cpp PIEGfxScanout.cpp PIEGfxRecovery.cpp PIEGfxMali.cpp PIEGfxDE33.cpp PIEGfxDE33Capture.cpp PIEGfxMedia.cpp
+KEXT_SOURCES := PIEGfxVOP2.cpp PIEBootFramebuffer.cpp PIEGfxController.cpp PIEGfxDevices.cpp PIEGfxUserClient.cpp PIEGfxBuffers.cpp PIEGfxPower.cpp PIEGfxConsole.cpp PIEGfxScanout.cpp PIEGfxRecovery.cpp PIEGfxMali.cpp PIEGfxAdreno.cpp PIEGfxDE33.cpp PIEGfxDE33Capture.cpp PIEGfxOVL.cpp PIEGfxMedia.cpp
 KEXT_CXXFLAGS ?= -Wall -Wextra -Werror -I$(CURDIR)/include
 KEXT_LDFLAGS ?= -Wl,-oso_prefix,$(CURDIR)/
 KEXT_OBJ ?= $(O)/kext
 KEXT_SDK ?= $(SDKDIR)
 KEXT_SYSTEM_DIR ?= $(KERNEL_DEV)/usr/lib/blueberry-pie-os/kernel
 KEXT_LIBDIRS ?= $(KERNEL_DEV)/Library/Extensions
-KEXT_SOCS ?= bcm2711 bcm2712 rk3566 h700
+KEXT_SOCS ?= bcm2711 bcm2712 rk3566 h700 sm8250 mt8189
 
 all: kext tools
 

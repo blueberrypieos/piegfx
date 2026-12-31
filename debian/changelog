@@ -1,3 +1,14 @@
+piegfx (8) blueberry-pie-os; urgency=medium
+
+  * Enable the Adreno 650 on the SM8250. Use piegfx_adreno=0 to disable it.
+  * Add piegfxctl adreno state and piegfxctl adreno power.
+  * Keep Adreno off until restart after a forced stop.
+  * Enable the Mali-G57 and the display overlay on the MT8189.
+  * Prevent idle and requested sleep on the MT8189.
+  * Require blueberry-pie-os-kernel (>= 12377.121.6+pie33).
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Thu, 31 Dec 2026 01:53:22 +0000
+
 piegfx (7) blueberry-pie-os; urgency=medium
 
   * Start on boards with the SM8250 and the MT8189. PIEGfx touches no

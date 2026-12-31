@@ -3,6 +3,7 @@
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include "PIEGfxController.h"
+#include "PIEGfxAdreno.h"
 #include "include/PIEBootFramebuffer.h"
 
 static uint64_t
@@ -21,6 +22,9 @@ PIEGfxController::displayReady(void) const
 	}
 	if (fSoC == kPIEGfxSoCH700) {
 		return fDE33Ready;
+	}
+	if (fSoC == kPIEGfxSoCMT8189) {
+		return fOVLReady;
 	}
 	return fHVSMapping != NULL;
 }
@@ -258,14 +262,16 @@ PIEGfxController::stopDE33(void)
 }
 
 bool
-PIEGfxController::de33InterruptMethod(uint32_t selector, uint32_t index, IOReturn *result)
+PIEGfxController::internalInterruptMethod(uint32_t selector, uint32_t index, IOReturn *result)
 {
-	if (fSoC != kPIEGfxSoCH700 || fDE33Lock == NULL || index != fBootMode.interruptIndex) {
+	IOSimpleLock *lock = fSoC == kPIEGfxSoCH700 ? fDE33Lock :
+	    fSoC == kPIEGfxSoCMT8189 && fOVLReady ? fOVLLock : NULL;
+	if (lock == NULL || index != fBootMode.interruptIndex) {
 		return false;
 	}
 	Interrupt &line = fInterrupts[index];
 	*result = kIOReturnSuccess;
-	IOInterruptState state = IOSimpleLockLockDisableInterrupt(fDE33Lock);
+	IOInterruptState state = IOSimpleLockLockDisableInterrupt(lock);
 	switch (selector) {
 	case kPIEGfxEnableInterrupt:
 		__c11_atomic_store(&line.enabled, true, __ATOMIC_RELEASE);
@@ -286,7 +292,7 @@ PIEGfxController::de33InterruptMethod(uint32_t selector, uint32_t index, IORetur
 		*result = kIOReturnUnsupported;
 		break;
 	}
-	IOSimpleLockUnlockEnableInterrupt(fDE33Lock, state);
+	IOSimpleLockUnlockEnableInterrupt(lock, state);
 	postInterrupts();
 	return true;
 }
@@ -884,9 +890,28 @@ PIEGfxController::getTargetsExtended(PIEGfxInfoExtended *info, uint32_t role) co
 		target.coherency = kPIEGfxNoncoherent;
 		target.flags = fDE33Ready ? kPIEGfxTargetAvailable | kPIEGfxTargetRetirementReady | kPIEGfxTargetReachVerified : 0;
 	}
-	if (fDE33Ready && fHaveBootVideo) {
+	if (fSoC == kPIEGfxSoCMT8189 && fDisplayNode != NULL &&
+	    (role == kPIEGfxRoleMetadata || role == kPIEGfxRoleDisplay)) {
+		PIEGfxTarget &target = info->targets[info->targetCount++];
+		target.device = kPIEGfxTargetOVL;
+		target.roles = kPIEGfxRoleDisplay;
+		target.dmaAddressMask = PIE_OVL_RAM_END - 1U;
+		target.coherency = kPIEGfxNoncoherent;
+		target.flags = fOVLReady ? kPIEGfxTargetAvailable | kPIEGfxTargetRetirementReady | kPIEGfxTargetReachVerified : 0;
+	}
+	if (fAdreno != NULL && (role == kPIEGfxRoleMetadata || role == kPIEGfxRoleGPU)) {
+		PIEGfxTarget &target = info->targets[info->targetCount++];
+		target.device = kPIEGfxTargetAdreno;
+		target.roles = kPIEGfxRoleGPU;
+		target.dmaAddressMask = kAdrenoAddressMask;
+		target.coherency = kPIEGfxNoncoherent;
+		target.flags = kPIEGfxTargetReachVerified |
+		    (adrenoPowerState() != kPIEGfxUnknown ? kPIEGfxTargetAvailable | kPIEGfxTargetRetirementReady : 0);
+	}
+	if ((fDE33Ready || fOVLReady) && fHaveBootVideo) {
 		info->conditions |= kPIEGfxConditionConsoleRecovery;
 	}
-	info->extensions = role == kPIEGfxRoleGPU ? maliExtensions() :
-	    role == kPIEGfxRoleMetadata ? de33Extensions() | maliExtensions() : de33Extensions();
+	info->extensions = role == kPIEGfxRoleGPU ? gpuExtensions() :
+	    role == kPIEGfxRoleMetadata ? de33Extensions() | ovlExtensions() | gpuExtensions() :
+	    de33Extensions() | ovlExtensions();
 }

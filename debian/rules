@@ -7,7 +7,7 @@ include /usr/share/pietoolchain/rules.mk
 install:
 	$(MAKE) -C $(SRCROOT) -j$(JOBS) PIETOOLCHAIN=/usr/lib/pietoolchain PIE_SDK=$(SDK) \
 		KERNEL_DEV=$(PIE_CROSS_ROOT) CFLAGS='$(BASE_CFLAGS)' LDFLAGS='$(BASE_LDFLAGS)' \
-		KEXT_SOCS='bcm2711 bcm2712 rk3566 h700' \
+		KEXT_SOCS='bcm2711 bcm2712 rk3566 h700 sm8250 mt8189' \
 		O=$(OBJ) DESTDIR=$(ROOT) install
 
 .PHONY: install

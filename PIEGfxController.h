@@ -26,6 +26,7 @@
 #include "PIEGfxHVS.h"
 #include "PIEGfxAccess.h"
 #include "PIEGfxDE33.h"
+#include "PIEGfxOVL.h"
 
 enum {
 	kPIEGfxMaxRegions = 128,
@@ -34,6 +35,7 @@ enum {
 	kPIEGfxRetainedRetryMaxMS = 5000,
 	kPIEGfxRetainedCommitMS = 20,
 	kPIEGfxRetainedDE33MS = 35,
+	kPIEGfxOVLGuards = 6,
 	kPIEGfxDE33WindowClosed = (int)iokit_vendor_specific_err(0x3301),
 	kPIEGfxRetainedRetryMethod = kPIEGfxMethodCount + 2,
 	kPIEGfxGPUSuspendMethod = kPIEGfxMethodCount + 3,
@@ -238,6 +240,7 @@ private:
 		IOMemoryMap *mapping;
 		bool v3d;
 		bool mali;
+		bool adreno;
 	};
 	struct Interrupt {
 		PIEGfxInterrupt info;
@@ -300,6 +303,10 @@ private:
 	IORegistryEntry *fV3DNode;
 	IORegistryEntry *fDisplayNode;
 	IORegistryEntry *fMaliNode;
+	IORegistryEntry *fAdrenoNode;
+	IORegistryEntry *fAdrenoGMUNode;
+	struct PIEGfxAdrenoDevice *fAdreno;
+	bool fAdrenoSegmentLogged, fAdrenoCoverageLogged;
 	IOMemoryMap *fVOP2Mapping;
 	pie_boot_display_recovery_t fVOP2Boot;
 	struct pie_vop2_storage fVOP2Storage;
@@ -365,13 +372,14 @@ private:
 	bool fGateAdded;
 	bool fInterruptGateAdded;
 	bool fMethodActive;
-	PIEGfxPieceSize fPieceSizes[kPIEGfxExtendedTargetCount];
+	PIEGfxPieceSize fPieceSizes[kPIEGfxTargetLimit];
 	bool fDisplayCallsAllowed;
 	bool fV3DInterruptsAllowed;
 	bool fV3DRegistersAllowed;
 	bool fV3DMMIOBlockedLogged;
 	bool fV3DAddressRejectedLogged;
 	bool fV3DFaultLogged;
+	uint64_t fSleepAssertion;
 	bool fStarted;
 	bool fNativeTouched;
 	bool fNativeHeld;
@@ -461,11 +469,39 @@ private:
 	struct pie_de33_span fDE33Spans[kPIEGfxDE33PlaneCount];
 	struct pie_de33_track fDE33Track;
 
+	IOMemoryMap *fOVLMap;
+	IOMemoryMap *fOVLTimingMap;
+	uint32_t fOVLGuards[kPIEGfxOVLGuards];
+	uint32_t fOVLImage[PIE_OVL_WORDS];
+	uint32_t fOVLShadow[PIE_OVL_WORDS];
+	IOSimpleLock *fOVLLock;
+	IOFilterInterruptEventSource *fOVLSource;
+	bool fOVLSourceAdded;
+	bool fOVLReady;
+	bool fOVLOwned;
+	bool fOVLObserving;
+	bool fOVLFault;
+	bool fOVLRestored;
+	bool fOVLStorageLogged;
+	uint64_t fOVLOwnership;
+	uint64_t fOVLToken;
+	uint64_t fOVLFrameTime;
+	uint64_t fOVLUnderflowLogged;
+	uint32_t fOVLUnderflows;
+	uint32_t fOVLUnderflowsLogged;
+	uint32_t fOVLMissed;
+	uint32_t fOVLSpurious;
+	uint32_t fOVLSpuriousRun;
+	PIEGfxOVLPlane fOVLPlanes[PIE_OVL_LAYERS];
+	struct pie_ovl_track fOVLTrack;
+
 	static _Atomic(PIEGfxController *) sConsoleController;
 
 	static bool hasCompatible(IORegistryEntry *node, const char *compatible);
 	static bool isEnabled(IORegistryEntry *node);
 	bool discoverDevices(void);
+	bool discoverHardware(void);
+	IOService *mt8189Device(const char *compatible, uint64_t base, uint64_t length, unsigned interrupts) const;
 	void logSharedInterrupts(void);
 	bool discoverPower(void);
 	bool discoverMali(void);
@@ -508,6 +544,28 @@ private:
 		return !fMaliReady ? 0 : kPIEGfxExtensionMaliAddressSpaces |
 		    (fSoC == kPIEGfxSoCRK3566 && fGPUSuspendLock != NULL ? kPIEGfxExtensionGPUSuspend : 0);
 	}
+	uint32_t gpuExtensions(void) const { return fAdreno != NULL ? (uint32_t)kPIEGfxExtensionAdreno : maliExtensions(); }
+	bool discoverAdreno(void);
+	const char *prepareAdreno(void);
+	const char *publishAdrenoResources(void);
+	void releaseAdreno(void);
+	uint32_t adrenoPowerState(void) const;
+	IOReturn adrenoPowerMethod(uint32_t operation, bool ended = false);
+	IOReturn adrenoPowerOn(void);
+	IOReturn adrenoPowerOff(bool ended);
+	IOReturn adrenoCutOff(bool ended);
+	bool retireAdreno(void);
+	void maskAdrenoInterrupts(void);
+	void revokeAdrenoMappings(void);
+	bool adrenoTableOwned(uint64_t table) const;
+	bool adrenoMemoryReferences(PIEGfxMemoryObject *object, uint32_t *flushed, PIEGfxScanoutFailure *failure);
+	IOReturn adrenoTable(uint64_t space, uint64_t table);
+	IOReturn adrenoFlush(uint64_t space);
+	IOReturn adrenoZap(const PIEGfxMemoryObject *object, uint64_t length);
+	IOReturn adrenoStartZap(const uint8_t *file, const struct PIEGfxAdrenoZap *zap);
+	void adrenoGetState(PIEGfxAdrenoState *state);
+	static bool adrenoFaultFilter(OSObject *owner, IOFilterInterruptEventSource *source);
+	static void adrenoFaultAction(OSObject *owner, IOInterruptEventSource *source, int count);
 	IOReturn gpuSuspend(void);
 	IOReturn gpuSuspendWait(uint64_t sequence, uint64_t deadline);
 	IOReturn gpuSuspendQuiesce(uint64_t deadline);
@@ -694,11 +752,35 @@ private:
 	bool de33RecoveryMatches(void) const;
 	bool captureDE33(void);
 	bool initializeDE33(void);
+	uint32_t ovlLine(void) const;
+	void ovlReadWords(uint32_t *words) const;
+	bool ovlProfileMatches(void) const;
+	void ovlReadTiming(void);
+	bool captureOVL(void);
+	bool initializeOVL(void);
+	bool ovlObserveLocked(uint64_t now, bool signal);
+	static bool ovlFilter(OSObject *owner, IOFilterInterruptEventSource *source);
+	static void ovlAction(OSObject *owner, IOInterruptEventSource *source, int count);
+	void ovlLatchFault(const char *reason);
+	IOReturn startOVL(void);
+	void stopOVLObserver(void);
+	void stopOVL(void);
+	void freeOVL(void);
+	void ovlState(PIEGfxOVLState *state);
+	IOReturn ovlWrite(const uint32_t *words, uint64_t token, uint32_t hud, const struct pie_ovl_span *spans);
+	bool ovlWaitApplied(void);
+	IOReturn ovlResolve(PIEGfxUserClient *client, const PIEGfxOVLPlane *plane, struct pie_ovl_layer *layer,
+	    struct pie_ovl_span *span);
+	IOReturn ovlSubmit(PIEGfxUserClient *client, const PIEGfxOVLPlan *plan, PIEGfxOVLState *state);
+	bool restoreOVL(void);
+	bool ovlRestored(void) const;
+	uint64_t retireOVLBatch(PIEGfxScanoutBatch *batch);
+	uint32_t ovlExtensions(void) const { return fOVLReady ? kPIEGfxExtensionOVL : 0; }
 	bool displayReady(void) const;
 	uint32_t de33Extensions(void) const { return fDE33Ready ? kPIEGfxExtensionDE33 : 0; }
 	uint32_t displayExtensions(void) const
 	{
-		return de33Extensions() | (fVOP2Ready && fDisplayWakeAdded ? kPIEGfxExtensionDisplayResume : 0);
+		return de33Extensions() | ovlExtensions() | (fVOP2Ready && fDisplayWakeAdded ? kPIEGfxExtensionDisplayResume : 0);
 	}
 	bool startDisplayWake(void);
 	void stopDisplayWake(void);
@@ -709,7 +791,7 @@ private:
 	IOReturn startDE33(void);
 	void stopDE33Observer(void);
 	void stopDE33(void);
-	bool de33InterruptMethod(uint32_t selector, uint32_t index, IOReturn *result);
+	bool internalInterruptMethod(uint32_t selector, uint32_t index, IOReturn *result);
 	void de33State(PIEGfxDE33State *state);
 	bool de33WaitLine(const struct pie_de33_window &window, uint32_t deadlineFrames);
 	IOReturn de33Write(const uint32_t *words, uint64_t token, uint32_t hud,
@@ -799,6 +881,7 @@ private:
 	IOReturn freeMemory(uint32_t handle, bool surface, PIEGfxScanoutFailure *failure);
 	IOReturn releaseMemoryBatch(IOExternalMethodArguments *args);
 	IOReturn releaseMaliMemoryBatch(IOExternalMethodArguments *args);
+	IOReturn adrenoMethod(uint32_t selector, IOExternalMethodArguments *args);
 	IOReturn releaseHandles(uint32_t count, const uint32_t *handles, const uint32_t *spaces,
 	    PIEGfxReleaseMemoryBatchResults *output);
 	IOReturn checkMemoryLimit(uint64_t length) const;
@@ -806,6 +889,7 @@ private:
 	IOReturn collectSegments(MemoryObject *object, IORegistryEntry *target);
 	IOReturn validateV3DMemory(const MemoryObject *object) const;
 	IOReturn validateDE33Memory(const MemoryObject *object) const;
+	IOReturn validateOVLMemory(const MemoryObject *object) const;
 	IOReturn publishMemory(MemoryObject *object);
 	bool indexSurface(MemoryObject *object);
 	bool indexV3DPages(MemoryObject *object);

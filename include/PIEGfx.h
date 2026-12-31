@@ -219,18 +219,64 @@
  * or import stays at most kPIEGfxClientMemoryLimit. A kernel without this
  * method returns Unsupported.
  *
- * On the SM8250 and the MT8189 only Metadata and Copy open. Display and GPU
- * return NotReady, and there are no regions, interrupts or targets.
+ * The MT8189 offers Display and GPU on supported boards. The SM8250
+ * offers GPU when GetInfoExtended lists Adreno. Display returns NotReady
+ * on the SM8250. The boot argument piegfx_adreno=0 disables Adreno.
  * The controller has the number property kPIEGfxDisplayRotationKey when the
  * device tree says how the panel is mounted: 0, 90, 180 or 270 degrees
  * counter-clockwise, as "rotation" of the panel binding. With 270 the panel's
  * left side is up. Turn the picture clockwise by the same angle, so that it is
  * upright.
  *
+ * OVL uses the same plane and state layout as DE33. The plan adds a second
+ * overlay before the HUD. Negotiate OVL before submitting or using target 5.
+ * Use targetCount to walk the targets in GetInfoExtended. Its array still
+ * holds five entries. Use kPIEGfxTargetLimit to index storage by device.
+ *
+ * Negotiate kPIEGfxExtensionAdreno on a GPU connection before using
+ * methods 43 to 46 or allocating or importing Adreno memory. GetInfoExtended
+ * lists Adreno as target 6.
+ * The kernel controls clocks, power domains, translation and secure calls.
+ * GPUPower On starts CX, clocks and translation with the tables set so far.
+ * The management unit then powers the cores. Register access and mappings
+ * require power. GPUPower Off revokes mappings and cuts off memory before
+ * turning both domains off. Timeout from Off means a domain stayed on.
+ * If both the cut of memory and a domain fail, Off returns NotReady, power
+ * is Unknown and memory may still be in use. If only the cut of memory
+ * fails, Off returns Success when the cores had lost power by themselves,
+ * else NotPermitted. The log and powerStep name the failure.
+ * PowerReset is unsupported.
+ * Turn power off before closing the connection. If it ends with power on,
+ * GPUPower On returns NotPermitted until the system starts again.
+ * Stop the management unit before GPUPower Off. If the cores still have
+ * power after 5 ms, the kernel halts the bus first. The GPU then stays off
+ * if the bus gives no reply, or if memory or power is not confirmed.
+ * It also stays off after a secure call that does not finish in two seconds.
+ * Off returns NotPermitted when it leaves the GPU off until the restart,
+ * also if a domain stayed on. A second Off returns Success, and On still
+ * returns NotPermitted.
+ *
+ * AdrenoTable takes a space and the bus address of a top-level table in an
+ * Adreno buffer on this connection. Use 4 KiB pages and 48-bit addresses.
+ * Pass zero to disable the space. Access without a table faults. Driver
+ * covers the upper half of GPU addresses. Client covers the lower half.
+ * The GPU can switch the Client table. GMU has its own space.
+ * AdrenoFlush takes a space and waits for all cached translations and
+ * accesses to drain. Release also flushes. Finish jobs and remove their
+ * storage from every table first. An active top-level table stays Busy.
+ *
+ * AdrenoZap takes a Cached Adreno buffer handle and the zap file length.
+ * Power the cores first. The secure firmware checks and starts the shader.
+ * A refusal is final until the system starts again.
+ * Wait for success before starting work.
+ * AdrenoGetState returns the power step, zap result and last translation
+ * fault. The GPU node lists command database entries in pie,cmd-db-names,
+ * big-endian cells in pie,cmd-db-addresses and data in pie,cmd-db-NAME.
+ *
  * Reserved numbers belong to drivers that this version does not have. Methods
  * return Unsupported, and the extensions are never granted. Do not use them
- * for anything else. OVL is the MT8189's display, Adreno and DPU are the
- * SM8250's GPU and display. Methods 36 to 40 and extension bits 4 and 5 are
+ * for anything else. DPU is reserved for the SM8250 display.
+ * Methods 36 to 40 and extension bits 4 and 5 are
  * taken for sound, HDMI and Y'CbCr windows. PIEGPU_USER_ADRENO of piegpu is
  * 64, and 32 is video.
  */
@@ -325,7 +371,13 @@ enum {
     kPIEGfxReleaseMaliMemoryBatch = 33,
     kPIEGfxGPUSuspendAck = 34,
     kPIEGfxMemoryLimit = 35,
-    kPIEGfxMethodCount = 36,
+    kPIEGfxOVLSubmit = 41,
+    kPIEGfxOVLGetState = 42,
+    kPIEGfxAdrenoZap = 43,
+    kPIEGfxAdrenoTable = 44,
+    kPIEGfxAdrenoFlush = 45,
+    kPIEGfxAdrenoGetState = 46,
+    kPIEGfxMethodCount = 47,
 };
 
 enum {
@@ -341,7 +393,10 @@ enum {
 	kPIEGfxReleaseCauseMaliPageTable = 9,
 	kPIEGfxReleaseCauseMaliFault = 10,
 	kPIEGfxReleaseCauseMaliFlush = 11,
-	kPIEGfxReleaseCauseCount = 12,
+	kPIEGfxReleaseCauseAdrenoRetirement = 12,
+	kPIEGfxReleaseCauseAdrenoPageTable = 13,
+	kPIEGfxReleaseCauseAdrenoFlush = 14,
+	kPIEGfxReleaseCauseCount = 15,
 };
 
 static inline const char *
@@ -350,6 +405,7 @@ PIEGfxReleaseCauseName(uint32_t cause)
 	static const char *const names[kPIEGfxReleaseCauseCount] = {
 		"none", "engines", "display", "v3d-retirement", "v3d-state", "v3d-page-table",
 		"v3d-scratch", "v3d-gmp", "mali-retirement", "mali-page-table", "mali-fault", "mali-flush",
+		"adreno-retirement", "adreno-page-table", "adreno-flush",
 	};
 	return cause < kPIEGfxReleaseCauseCount ? names[cause] : "invalid";
 }
@@ -372,6 +428,7 @@ typedef struct {
 #define kPIEGfxBootModeCheckedTiming 2U
 #define kPIEGfxBootConnectorDSI 1U
 #define kPIEGfxBootConnectorRGB 2U
+#define kPIEGfxBootConnectorEDP 3U
 #define kPIEGfxBootSyncPositive 1U
 #define kPIEGfxBootSyncNegative 2U
 
@@ -398,6 +455,9 @@ enum {
 	kPIEGfxTargetCount = 4,
 	kPIEGfxTargetDE33 = 4,
 	kPIEGfxExtendedTargetCount = 5,
+	kPIEGfxTargetOVL = 5,
+	kPIEGfxTargetAdreno = 6,
+	kPIEGfxTargetLimit = 7,
 };
 
 enum {
@@ -405,8 +465,10 @@ enum {
 	kPIEGfxExtensionMaliAddressSpaces = 1U << 1,
 	kPIEGfxExtensionGPUSuspend = 1U << 2,
 	kPIEGfxExtensionDisplayResume = 1U << 3,
+	kPIEGfxExtensionOVL = 1U << 6,
+	kPIEGfxExtensionAdreno = 1U << 7,
 	kPIEGfxExtensionsKnown = kPIEGfxExtensionDE33 | kPIEGfxExtensionMaliAddressSpaces | kPIEGfxExtensionGPUSuspend |
-	    kPIEGfxExtensionDisplayResume,
+	    kPIEGfxExtensionDisplayResume | kPIEGfxExtensionOVL | kPIEGfxExtensionAdreno,
 	kPIEGfxMaliAddressSpaceMask = 0xffffU,
 };
 
@@ -444,26 +506,13 @@ enum {
 };
 
 enum {
-	kPIEGfxOVLSubmit = 41,
-	kPIEGfxOVLGetState = 42,
-	kPIEGfxAdrenoZap = 43,
-	kPIEGfxAdrenoTable = 44,
-	kPIEGfxAdrenoFlush = 45,
-	kPIEGfxAdrenoGetState = 46,
 	kPIEGfxDPUSubmit = 47,
 	kPIEGfxDPUGetState = 48,
-	kPIEGfxReservedMethodFirst = kPIEGfxOVLSubmit,
+	kPIEGfxReservedMethodFirst = kPIEGfxDPUSubmit,
 	kPIEGfxReservedMethodEnd = 49,
-	kPIEGfxTargetOVL = 5,
-	kPIEGfxTargetAdreno = 6,
 	kPIEGfxTargetDPU = 7,
-	kPIEGfxExtensionOVL = 1U << 6,
-	kPIEGfxExtensionAdreno = 1U << 7,
 	kPIEGfxExtensionDPU = 1U << 8,
-	kPIEGfxExtensionsReserved = kPIEGfxExtensionOVL | kPIEGfxExtensionAdreno | kPIEGfxExtensionDPU,
-	kPIEGfxReleaseCauseAdrenoRetirement = 12,
-	kPIEGfxReleaseCauseAdrenoPageTable = 13,
-	kPIEGfxReleaseCauseAdrenoFlush = 14,
+	kPIEGfxExtensionsReserved = kPIEGfxExtensionDPU,
 };
 
 #define kPIEGfxDisplayRotationKey "PIEDisplayRotation"
@@ -484,6 +533,36 @@ typedef struct PIEGfxInfoExtended {
     uint32_t interruptCount, targetCount, conditions, extensions;
     PIEGfxTarget targets[kPIEGfxExtendedTargetCount];
 } PIEGfxInfoExtended;
+
+enum {
+	kPIEGfxAdrenoSpaceDriver = 0,
+	kPIEGfxAdrenoSpaceClient = 1,
+	kPIEGfxAdrenoSpaceGMU = 2,
+	kPIEGfxAdrenoSpaceCount = 3,
+
+	kPIEGfxAdrenoZapNone = 0,
+	kPIEGfxAdrenoZapActive = 1,
+	kPIEGfxAdrenoZapFailed = 2,
+
+	kPIEGfxAdrenoFaultGPU = 0,
+	kPIEGfxAdrenoFaultGMU = 1,
+	kPIEGfxAdrenoFaultUnknown = 2,
+};
+typedef struct PIEGfxAdrenoState {
+	uint32_t version, size;
+	uint32_t power;
+	uint32_t zap;
+	int32_t zapResult;
+	uint32_t powerStep;
+	uint32_t faultCount;
+	uint32_t faultSource;
+	uint32_t faultStatus;
+	uint32_t faultSyndrome;
+	uint32_t faultStream;
+	uint32_t reserved;
+	uint64_t faultAddress;
+	uint64_t faultTable;
+} PIEGfxAdrenoState;
 
 #define kPIEGfxDE33Version 1U
 enum {
@@ -557,6 +636,56 @@ typedef struct PIEGfxDE33State {
     uint32_t underflows, missedWindows, retiring, spurious;
     uint64_t frameNanoseconds;
 } PIEGfxDE33State;
+
+#define kPIEGfxOVLVersion 1U
+#define kPIEGfxOVLFormatXRGB8888 kPIEGfxDE33FormatXRGB8888
+#define kPIEGfxOVLFormatARGB8888 kPIEGfxDE33FormatARGB8888
+enum {
+    kPIEGfxOVLPlanePrimary = 0,
+    kPIEGfxOVLPlaneOverlay = 1,
+    kPIEGfxOVLPlaneOverlay2 = 2,
+    kPIEGfxOVLPlaneHUD = 3,
+    kPIEGfxOVLPlaneCount = 4,
+    kPIEGfxOVLPlaneEnabled = 1U << 0,
+    kPIEGfxOVLPlanHUDOnly = 1U << 0,
+    kPIEGfxOVLWidth = 1920,
+    kPIEGfxOVLHeight = 1200,
+    kPIEGfxOVLMaxPitch = 65532,
+    kPIEGfxOVLPixelClockHz = 158500000,
+    kPIEGfxOVLFrameNanoseconds = 16665741,
+    kPIEGfxOVLHFrontPorch = 48,
+    kPIEGfxOVLHSync = 32,
+    kPIEGfxOVLHBackPorch = 120,
+    kPIEGfxOVLVFrontPorch = 3,
+    kPIEGfxOVLVSync = 6,
+    kPIEGfxOVLVBackPorch = 37,
+    kPIEGfxOVLStateOwned = kPIEGfxDE33StateOwned,
+    kPIEGfxOVLStateArmed = kPIEGfxDE33StateArmed,
+    kPIEGfxOVLStateFault = kPIEGfxDE33StateFault,
+    kPIEGfxOVLStateObserverStalled = kPIEGfxDE33StateObserverStalled,
+    kPIEGfxOVLStateRestored = kPIEGfxDE33StateRestored,
+};
+static inline int
+PIEGfxOVLBootModeQualified(const PIEGfxBootMode *mode)
+{
+	const PIEGfxDisplayAxis *h = &mode->horizontal, *v = &mode->vertical;
+	return mode->pixelClockHz == kPIEGfxOVLPixelClockHz && mode->width == kPIEGfxOVLWidth &&
+	    mode->height == kPIEGfxOVLHeight && mode->stride == kPIEGfxOVLWidth * 4U &&
+	    mode->format == kPIEGfxConsoleXRGB8888 && mode->port == 0 && mode->connector == kPIEGfxBootConnectorEDP &&
+	    h->active == kPIEGfxOVLWidth && h->frontPorch == kPIEGfxOVLHFrontPorch && h->sync == kPIEGfxOVLHSync &&
+	    h->backPorch == kPIEGfxOVLHBackPorch && v->active == kPIEGfxOVLHeight &&
+	    v->frontPorch == kPIEGfxOVLVFrontPorch && v->sync == kPIEGfxOVLVSync && v->backPorch == kPIEGfxOVLVBackPorch;
+}
+typedef PIEGfxDE33Plane PIEGfxOVLPlane;
+typedef PIEGfxDE33State PIEGfxOVLState;
+typedef struct PIEGfxOVLPlan {
+    uint32_t version, size;
+    uint64_t token;
+    uint64_t generation;
+    uint64_t ownership;
+    uint32_t flags, hudRevision;
+    PIEGfxOVLPlane planes[kPIEGfxOVLPlaneCount];
+} PIEGfxOVLPlan;
 typedef struct {
     uint32_t version, size, clock, flags;
     uint64_t rateHz, minimumHz, maximumHz;
@@ -759,9 +888,11 @@ static_assert(sizeof(PIEGfxClockInfo) == 40, "PIEGfxClockInfo ABI");
 static_assert(sizeof(PIEGfxBootMode) == 168, "PIEGfxBootMode ABI");
 static_assert(sizeof(PIEGfxInfo) == 128, "PIEGfxInfo ABI");
 static_assert(sizeof(PIEGfxInfoExtended) == 152, "PIEGfxInfoExtended ABI");
+static_assert(sizeof(PIEGfxAdrenoState) == 64, "PIEGfxAdrenoState ABI");
 static_assert(sizeof(PIEGfxDE33Plane) == 40, "PIEGfxDE33Plane ABI");
 static_assert(sizeof(PIEGfxDE33Plan) == 160, "PIEGfxDE33Plan ABI");
 static_assert(sizeof(PIEGfxDE33State) == 112, "PIEGfxDE33State ABI");
+static_assert(sizeof(PIEGfxOVLPlan) == 200, "PIEGfxOVLPlan ABI");
 static_assert(sizeof(PIEGfxRegion) == 440, "PIEGfxRegion ABI");
 static_assert(sizeof(PIEGfxInterrupt) == 280, "PIEGfxInterrupt ABI");
 static_assert(sizeof(PIEGfxEvent) == 24, "PIEGfxEvent ABI");
@@ -784,16 +915,17 @@ static_assert(sizeof(PIEGfxConsoleModeRequest) == 16, "PIEGfxConsoleModeRequest 
 static_assert(sizeof(PIEGfxConsoleMode) == 72, "PIEGfxConsoleMode ABI");
 static_assert(sizeof(PIEGfxConsoleSnapshotInfo) == 16, "PIEGfxConsoleSnapshotInfo ABI");
 static_assert((int)kPIEGfxMethodCount <= (int)kPIEGfxReservedMethodFirst, "PIEGfx reserved methods");
-static_assert((int)kPIEGfxExtendedTargetCount <= (int)kPIEGfxTargetOVL, "PIEGfx reserved targets");
+static_assert((int)kPIEGfxTargetLimit <= (int)kPIEGfxTargetDPU, "PIEGfx reserved targets");
 static_assert(((uint32_t)kPIEGfxExtensionsKnown & (uint32_t)kPIEGfxExtensionsReserved) == 0, "PIEGfx reserved extensions");
-static_assert((int)kPIEGfxReleaseCauseCount <= (int)kPIEGfxReleaseCauseAdrenoRetirement, "PIEGfx reserved causes");
 #else
 _Static_assert(sizeof(PIEGfxBootMode) == 168, "PIEGfxBootMode ABI");
 _Static_assert(sizeof(PIEGfxInfo) == 128, "PIEGfxInfo ABI");
 _Static_assert(sizeof(PIEGfxInfoExtended) == 152, "PIEGfxInfoExtended ABI");
+_Static_assert(sizeof(PIEGfxAdrenoState) == 64, "PIEGfxAdrenoState ABI");
 _Static_assert(sizeof(PIEGfxDE33Plane) == 40, "PIEGfxDE33Plane ABI");
 _Static_assert(sizeof(PIEGfxDE33Plan) == 160, "PIEGfxDE33Plan ABI");
 _Static_assert(sizeof(PIEGfxDE33State) == 112, "PIEGfxDE33State ABI");
+_Static_assert(sizeof(PIEGfxOVLPlan) == 200, "PIEGfxOVLPlan ABI");
 _Static_assert(sizeof(PIEGfxRegion) == 440, "PIEGfxRegion ABI");
 _Static_assert(sizeof(PIEGfxInterrupt) == 280, "PIEGfxInterrupt ABI");
 _Static_assert(sizeof(PIEGfxEvent) == 24, "PIEGfxEvent ABI");
@@ -816,9 +948,8 @@ _Static_assert(sizeof(PIEGfxConsoleModeRequest) == 16, "PIEGfxConsoleModeRequest
 _Static_assert(sizeof(PIEGfxConsoleMode) == 72, "PIEGfxConsoleMode ABI");
 _Static_assert(sizeof(PIEGfxConsoleSnapshotInfo) == 16, "PIEGfxConsoleSnapshotInfo ABI");
 _Static_assert((int)kPIEGfxMethodCount <= (int)kPIEGfxReservedMethodFirst, "PIEGfx reserved methods");
-_Static_assert((int)kPIEGfxExtendedTargetCount <= (int)kPIEGfxTargetOVL, "PIEGfx reserved targets");
+_Static_assert((int)kPIEGfxTargetLimit <= (int)kPIEGfxTargetDPU, "PIEGfx reserved targets");
 _Static_assert(((uint32_t)kPIEGfxExtensionsKnown & (uint32_t)kPIEGfxExtensionsReserved) == 0, "PIEGfx reserved extensions");
-_Static_assert((int)kPIEGfxReleaseCauseCount <= (int)kPIEGfxReleaseCauseAdrenoRetirement, "PIEGfx reserved causes");
 #endif
 
 #endif

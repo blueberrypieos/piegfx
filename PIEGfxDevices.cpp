@@ -25,6 +25,7 @@ static const PIEGfxBoardRule sBoards[] = {
     { kPIEGfxSoCRK3566, "anbernic,rg353v", true },
     { kPIEGfxSoCRK3566, "miyoo,flip-v2", true },
     { kPIEGfxSoCH700, "anbernic,rg40xx-h", true },
+    { kPIEGfxSoCMT8189, "lenovo,quigon", true },
 };
 
 static const PIEGfxDeviceRule sDevices[] = {
@@ -55,6 +56,8 @@ static const PIEGfxDeviceRule sDevices[] = {
 	{ kPIEGfxSoCBCM2712, "brcm,brcmstb-i2c", true },
 	{ kPIEGfxSoCBCM2712, "brcm,brcm2711-dvp", false },
 	{ kPIEGfxSoCBCM2712, "brcm,2712-v3d", false },
+	{ kPIEGfxSoCSM8250, "qcom,adreno", false },
+	{ kPIEGfxSoCSM8250, "qcom,adreno-gmu", false },
 };
 
 static bool
@@ -347,9 +350,38 @@ PIEGfxController::isHDMIDDC(IORegistryEntry *node) const
 	return false;
 }
 
+IOService *
+PIEGfxController::mt8189Device(const char *compatible, uint64_t base, uint64_t length, unsigned interrupts) const
+{
+	IOService *service = NULL;
+	for (unsigned i = 0; i < fNodes->getCount(); i++) {
+		IORegistryEntry *node = (IORegistryEntry *)fNodes->getObject(i);
+		if (!hasCompatible(node, compatible) || !isEnabled(node)) {
+			continue;
+		}
+		if (service != NULL || (service = OSDynamicCast(IOService, node)) == NULL) {
+			return NULL;
+		}
+	}
+	if (service == NULL) {
+		return NULL;
+	}
+	service->getResources();
+	OSArray *lines = OSDynamicCast(OSArray, service->getProperty(gIOInterruptSpecifiersKey));
+	if (lines == NULL || lines->getCount() != interrupts || service->getDeviceMemoryCount() != 1) {
+		return NULL;
+	}
+	IODeviceMemory *memory = service->getDeviceMemoryWithIndex(0);
+	return memory != NULL && memory->getPhysicalAddress() == base && memory->getLength() == length ? service : NULL;
+}
+
 const char *
 PIEGfxController::allowedNode(IORegistryEntry *node) const
 {
+	if (fSoC == kPIEGfxSoCMT8189) {
+		return node == fMaliNode ? "mediatek,mt8189-mali" :
+		    node == fDisplayNode ? "mediatek,mt8189-disp-ovl" : NULL;
+	}
 	if (!isEnabled(node)) {
 		return NULL;
 	}
@@ -366,7 +398,7 @@ PIEGfxController::allowedNode(IORegistryEntry *node) const
 bool
 PIEGfxController::simplePicture(void) const
 {
-	return fSoC == kPIEGfxSoCSM8250 || fSoC == kPIEGfxSoCMT8189;
+	return fSoC == kPIEGfxSoCSM8250 || (fSoC == kPIEGfxSoCMT8189 && fMaliNode == NULL);
 }
 
 void
@@ -390,6 +422,19 @@ PIEGfxController::publishDisplayRotation(IORegistryEntry *root)
 bool
 PIEGfxController::discoverDevices(void)
 {
+	if (discoverHardware()) {
+		return true;
+	}
+	if (fSoC != kPIEGfxSoCSM8250) {
+		return false;
+	}
+	releaseDevices();
+	return true;
+}
+
+bool
+PIEGfxController::discoverHardware(void)
+{
 	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
 	if (root == NULL) {
 		return false;
@@ -407,15 +452,22 @@ PIEGfxController::discoverDevices(void)
 	} else if (hasCompatible(root, "mediatek,mt8189")) {
 		fSoC = kPIEGfxSoCMT8189;
 	}
-	if (simplePicture()) {
+	if (fSoC == kPIEGfxSoCSM8250) {
 		publishDisplayRotation(root);
-		root->release();
-		return true;
+		uint32_t enabled = 1;
+		if (PE_parse_boot_argn("piegfx_adreno", &enabled, sizeof(enabled)) && enabled == 0) {
+			root->release();
+			return true;
+		}
 	}
 	for (unsigned i = 0; i < sizeof(sBoards) / sizeof(sBoards[0]); i++) {
 		if (fSoC == sBoards[i].soc && hasCompatible(root, sBoards[i].compatible)) {
 			fMaliProfileQualified = sBoards[i].maliProfileQualified;
 		}
+	}
+	if (fSoC == kPIEGfxSoCMT8189 && !fMaliProfileQualified) {
+		root->release();
+		return true;
 	}
 	IORegistryIterator *iterator = IORegistryIterator::iterateOver(root, gIODTPlane,
 	    kIORegistryIterateRecursively);
@@ -445,6 +497,16 @@ PIEGfxController::discoverDevices(void)
 	if (!valid) {
 		return false;
 	}
+	if (fSoC == kPIEGfxSoCMT8189) {
+		fMaliNode = mt8189Device("mediatek,mt8189-mali", 0x13000000, 0x4000, 3);
+		if (fMaliNode == NULL) {
+			return true;
+		}
+		fDisplayNode = mt8189Device("mediatek,mt8189-disp-ovl", PIE_OVL_BASE, PIE_OVL_LENGTH, 1);
+		if (fDisplayNode != NULL && fDisplayNode->getProperty("iommus") != NULL) {
+			fDisplayNode = NULL;
+		}
+	}
 	for (unsigned i = 0; i < fNodes->getCount(); i++) {
 		node = (IORegistryEntry *)fNodes->getObject(i);
 		const char *compatible = allowedNode(node);
@@ -465,6 +527,10 @@ PIEGfxController::discoverDevices(void)
 		} else if (strcmp(compatible, "rockchip,rk3568-mali") == 0 || strcmp(compatible, "arm,mali-bifrost") == 0 ||
 		    strcmp(compatible, "allwinner,sun50i-h616-mali") == 0) {
 			target = &fMaliNode;
+		} else if (strcmp(compatible, "qcom,adreno") == 0) {
+			target = &fAdrenoNode;
+		} else if (strcmp(compatible, "qcom,adreno-gmu") == 0) {
+			target = &fAdrenoGMUNode;
 		}
 		if (target != NULL) {
 			if (*target != NULL) {
@@ -477,6 +543,10 @@ PIEGfxController::discoverDevices(void)
 		int pathLength = sizeof(path);
 		if (!node->getPath(path, &pathLength, gIODTPlane)) {
 			IOLog("PIEGfx: device path is too long\n");
+			if (fSoC == kPIEGfxSoCMT8189 && node == fDisplayNode) {
+				fDisplayNode = NULL;
+				continue;
+			}
 			return false;
 		}
 		IOService *service = OSDynamicCast(IOService, node);
@@ -485,6 +555,8 @@ PIEGfxController::discoverDevices(void)
 			return false;
 		}
 		service->getResources();
+		bool adreno = node == fAdrenoNode || node == fAdrenoGMUNode;
+		uint32_t role = node == fV3DNode || node == fMaliNode || adreno ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay;
 		unsigned memoryCount = service->getDeviceMemoryCount();
 		if (hasRegisterRange(node) && memoryCount == 0) {
 			IOLog("PIEGfx: no translated registers for %.64s\n", path);
@@ -514,13 +586,19 @@ PIEGfxController::discoverDevices(void)
 			info.length = length;
 			info.mappingOffset = base & mask;
 			info.mappingLength = ((base + length + mask) & ~mask) - (base & ~mask);
-			info.flags = kPIEGfxRegionMappable;
 			strlcpy(info.nodePath, path, sizeof(info.nodePath));
 			strlcpy(info.compatible, compatible, sizeof(info.compatible));
+			if (fSoC == kPIEGfxSoCMT8189 && node == fDisplayNode) {
+				info.roles = kPIEGfxRoleDisplay;
+				fOVLMap = service->mapDeviceMemoryWithIndex(reg, kIOMapInhibitCache);
+				continue;
+			}
+			info.flags = kPIEGfxRegionMappable;
 			region.mapping = service->mapDeviceMemoryWithIndex(reg, kIOMapInhibitCache);
 			region.v3d = node == fV3DNode;
 			region.mali = node == fMaliNode;
-            info.roles = region.v3d || region.mali ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay;
+			region.adreno = adreno;
+			info.roles = role;
 			if (region.mapping == NULL || region.mapping->getLength() < length ||
 			    region.mapping->getVirtualAddress() == 0 || (region.mapping->getVirtualAddress() & 3U) != 0 ||
 			    region.mapping->getVirtualAddress() > UINTPTR_MAX - length) {
@@ -548,7 +626,7 @@ PIEGfxController::discoverDevices(void)
 			line.info.index = fInterruptCount++;
 			line.info.interruptIndex = irq;
 			strlcpy(line.info.nodePath, path, sizeof(line.info.nodePath));
-			line.info.roles = node == fV3DNode || node == fMaliNode ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay;
+			line.info.roles = role;
 			line.node = service;
 			line.node->retain();
 		}
@@ -593,7 +671,8 @@ PIEGfxController::logSharedInterrupts(void)
 bool
 PIEGfxController::discoverPower(void)
 {
-	if (fSoC == kPIEGfxSoCRK3566 || fSoC == kPIEGfxSoCH700) return discoverMali();
+	if (fSoC == kPIEGfxSoCRK3566 || fSoC == kPIEGfxSoCH700 || fSoC == kPIEGfxSoCMT8189) return discoverMali();
+	if (fSoC == kPIEGfxSoCSM8250) return discoverAdreno();
 	if (fV3DNode != NULL) {
 		const char *names[3] = { "sms", "hub", "core0" };
 		IOMemoryMap **mappings[3] = { &fSMSMapping, &fV3DHubMapping, &fV3DCoreMapping };
@@ -747,6 +826,7 @@ PIEGfxController::releaseDevices(void)
     OSSafeReleaseNULL(fVOP2MMUMapping);
 	OSSafeReleaseNULL(fVOP2Mapping);
 	releaseMali();
+	releaseAdreno();
 	OSSafeReleaseNULL(fSMSMapping);
 	OSSafeReleaseNULL(fV3DHubMapping);
 	OSSafeReleaseNULL(fV3DCoreMapping);
@@ -755,6 +835,8 @@ PIEGfxController::releaseDevices(void)
 	for (unsigned i = 0; i < kPIEGfxDE33Windows; i++) {
 		OSSafeReleaseNULL(fDE33Maps[i]);
 	}
+	OSSafeReleaseNULL(fOVLMap);
+	OSSafeReleaseNULL(fOVLTimingMap);
 	if (fInterrupts != NULL) {
 		for (unsigned i = 0; i < fInterruptCount; i++) {
 			OSSafeReleaseNULL(fInterrupts[i].node);
@@ -770,7 +852,7 @@ PIEGfxController::releaseDevices(void)
 		fRegions = NULL;
 	}
 	fRegionCount = fInterruptCount = 0;
-	fV3DNode = fDisplayNode = fMaliNode = fDE33LCDNode = NULL;
+	fV3DNode = fDisplayNode = fMaliNode = fDE33LCDNode = fAdrenoNode = fAdrenoGMUNode = NULL;
 	OSSafeReleaseNULL(fNodes);
 }
 
@@ -786,8 +868,12 @@ PIEGfxController::targetNode(uint32_t target) const
         return fSoC == kPIEGfxSoCRK3566 ? fDisplayNode : NULL;
 	case kPIEGfxTargetDE33:
 		return fSoC == kPIEGfxSoCH700 ? fDisplayNode : NULL;
+	case kPIEGfxTargetOVL:
+		return fSoC == kPIEGfxSoCMT8189 ? fDisplayNode : NULL;
 	case kPIEGfxTargetMali:
 		return fMaliNode;
+	case kPIEGfxTargetAdreno:
+		return fAdreno != NULL ? fAdrenoNode : NULL;
 	default:
 		return NULL;
 	}

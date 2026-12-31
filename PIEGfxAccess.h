@@ -4,7 +4,9 @@
 #define PIE_GFX_ACCESS_H
 #include <stdint.h>
 #include "include/PIEGfx.h"
-#define PIEGFX_METHODS(X) \
+#define PIEGFX_SKIP(index)
+#define PIEGFX_METHODS(X) PIEGFX_METHOD_TABLE(X, PIEGFX_SKIP)
+#define PIEGFX_METHOD_TABLE(X, UNUSED) \
     X(GetInfo, kPIEGfxRoleAll, 0, 0, 0, sizeof(PIEGfxInfo)) \
     X(GetRegion, kPIEGfxRoleAll, 1, 0, 0, sizeof(PIEGfxRegion)) \
     X(GetInterrupt, kPIEGfxRoleAll, 1, 0, 0, sizeof(PIEGfxInterrupt)) \
@@ -40,7 +42,14 @@
     X(DE33GetState, kPIEGfxRoleMetadata | kPIEGfxRoleDisplay, 0, 0, 0, sizeof(PIEGfxDE33State)) \
     X(ReleaseMaliMemoryBatch, kPIEGfxRoleGPU, 0, sizeof(PIEGfxReleaseMaliMemoryBatchRequest), 0, sizeof(PIEGfxReleaseMemoryBatchResults)) \
     X(GPUSuspendAck, kPIEGfxRoleGPU, 2, 0, 0, 0) \
-    X(MemoryLimit, kPIEGfxRoleGPU, 1, 0, 3, 0)
+    X(MemoryLimit, kPIEGfxRoleGPU, 1, 0, 3, 0) \
+    UNUSED(36) UNUSED(37) UNUSED(38) UNUSED(39) UNUSED(40) \
+    X(OVLSubmit, kPIEGfxRoleDisplay, 0, sizeof(PIEGfxOVLPlan), 0, sizeof(PIEGfxOVLState)) \
+    X(OVLGetState, kPIEGfxRoleMetadata | kPIEGfxRoleDisplay, 0, 0, 0, sizeof(PIEGfxOVLState)) \
+    X(AdrenoZap, kPIEGfxRoleGPU, 2, 0, 0, 0) \
+    X(AdrenoTable, kPIEGfxRoleGPU, 2, 0, 0, 0) \
+    X(AdrenoFlush, kPIEGfxRoleGPU, 1, 0, 0, 0) \
+    X(AdrenoGetState, kPIEGfxRoleGPU, 0, 0, 0, sizeof(PIEGfxAdrenoState))
 static inline uint32_t piegfx_selector_roles(uint32_t selector)
 {
     switch (selector) {
@@ -64,11 +73,19 @@ static inline const char *piegfx_selector_name(uint32_t selector)
     }
 }
 enum {
-    kPIEGfxDisplayEngines = (1U << kPIEGfxTargetHVS) | (1U << kPIEGfxTargetVOP2) | (1U << kPIEGfxTargetDE33)
+    kPIEGfxDisplayEngines = (1U << kPIEGfxTargetHVS) | (1U << kPIEGfxTargetVOP2) |
+        (1U << kPIEGfxTargetDE33) | (1U << kPIEGfxTargetOVL)
 };
+static inline int piegfx_target_valid(uint32_t soc, uint32_t target)
+{
+    return target < kPIEGfxTargetLimit &&
+        (target != kPIEGfxTargetOVL || soc == kPIEGfxSoCMT8189) &&
+        (target != kPIEGfxTargetAdreno || soc == kPIEGfxSoCSM8250);
+}
 static inline int piegfx_display_target(uint32_t target)
 {
-    return target == kPIEGfxTargetHVS || target == kPIEGfxTargetVOP2 || target == kPIEGfxTargetDE33;
+    return target == kPIEGfxTargetHVS || target == kPIEGfxTargetVOP2 ||
+        target == kPIEGfxTargetDE33 || target == kPIEGfxTargetOVL;
 }
 static inline int piegfx_display_wait(uint32_t selector)
 {
@@ -79,6 +96,11 @@ static inline int piegfx_display_wait(uint32_t selector)
     }
 }
 
+
+static inline uint64_t piegfx_mali_dma_mask(uint32_t soc)
+{
+    return soc == kPIEGfxSoCMT8189 ? (1ULL << 36) - 1 : UINT32_MAX;
+}
 
 static inline uint32_t piegfx_allocation_cache(uint32_t flags)
 {

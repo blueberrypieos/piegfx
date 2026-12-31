@@ -16,6 +16,7 @@
 #include <pie/rpi.h>
 
 #include "PIEGfxController.h"
+#include "PIEGfxAdreno.h"
 #include "PIEGfxHVS.h"
 #include "PIEGfxV3D.h"
 
@@ -395,7 +396,27 @@ PIEGfxUserClient::collectSegments(MemoryObject *object, IORegistryEntry *target)
 		object->info.flags |= kPIEGfxMemoryContiguous;
 		object->info.busAddress = object->segments[0].busAddress;
 	}
-	return validateDE33Memory(object);
+	result = validateDE33Memory(object);
+	return result != kIOReturnSuccess ? result : validateOVLMemory(object);
+}
+
+IOReturn
+PIEGfxUserClient::validateOVLMemory(const MemoryObject *object) const
+{
+	if (object->info.target != kPIEGfxTargetOVL) {
+		return kIOReturnSuccess;
+	}
+	if ((object->info.flags & kPIEGfxMemoryContiguous) == 0 || object->info.segmentCount != 1 ||
+	    object->segments == NULL || object->segments[0].length < object->info.length ||
+	    !pie_ovl_admitted(object->segments[0].busAddress, object->info.length)) {
+		if (!fController->fOVLStorageLogged) {
+			fController->fOVLStorageLogged = true;
+			IOLog("PIEGfx: OVL storage refused segments=%u bus=0x%llx bytes=%llu\n", object->info.segmentCount,
+			    (unsigned long long)object->info.busAddress, (unsigned long long)object->info.length);
+		}
+		return kIOReturnNotPermitted;
+	}
+	return kIOReturnSuccess;
 }
 
 IOReturn
@@ -417,25 +438,40 @@ PIEGfxUserClient::validateDE33Memory(const MemoryObject *object) const
 IOReturn
 PIEGfxUserClient::validateV3DMemory(const MemoryObject *object) const
 {
-	if (object->info.target != kPIEGfxTargetV3D && object->info.target != kPIEGfxTargetMali) {
+	if (object->info.target != kPIEGfxTargetV3D && object->info.target != kPIEGfxTargetMali &&
+	    object->info.target != kPIEGfxTargetAdreno) {
 		return kIOReturnSuccess;
 	}
-	uint64_t mask = object->info.target == kPIEGfxTargetMali ? UINT32_MAX : fController->v3dDMAMask();
+	uint64_t mask = object->info.target == kPIEGfxTargetMali ? piegfx_mali_dma_mask(fController->fSoC) :
+	    object->info.target == kPIEGfxTargetAdreno ? kAdrenoAddressMask : fController->v3dDMAMask();
 	uint64_t covered = 0;
 	for (uint32_t i = 0; object->segments != NULL && i < object->info.segmentCount; i++) {
 		const PIEGfxSegment &segment = object->segments[i];
 		if (!piegfxV3DDMASegment(segment.busAddress, segment.length, mask) ||
 		    covered > object->info.length || segment.length > object->info.length - covered) {
-			IOLog("PIEGfx: V3D DMA rejected BCM%u segment=%u pa-bits=%u bus=0x%llx+0x%llx mask=0x%llx\n",
-			    fController->fSoC, i, fController->fV3DPAWidth, (unsigned long long)segment.busAddress,
-			    (unsigned long long)segment.length, (unsigned long long)mask);
+			if (object->info.target == kPIEGfxTargetAdreno) {
+				if (!fController->fAdrenoSegmentLogged) {
+					fController->fAdrenoSegmentLogged = true;
+					IOLog("PIEGfx: Adreno DMA rejected segment=%u bus=0x%llx+0x%llx mask=0x%llx\n",
+					    i, (unsigned long long)segment.busAddress, (unsigned long long)segment.length,
+					    (unsigned long long)mask);
+				}
+			} else {
+				IOLog("PIEGfx: V3D DMA rejected BCM%u segment=%u pa-bits=%u bus=0x%llx+0x%llx mask=0x%llx\n",
+				    fController->fSoC, i, fController->fV3DPAWidth, (unsigned long long)segment.busAddress,
+				    (unsigned long long)segment.length, (unsigned long long)mask);
+			}
 			return kIOReturnNotPermitted;
 		}
 		covered += segment.length;
 	}
 	if (covered != object->info.length || covered == 0) {
-		IOLog("PIEGfx: V3D DMA coverage rejected bytes=%llu expected=%llu\n",
-		    (unsigned long long)covered, (unsigned long long)object->info.length);
+		bool adreno = object->info.target == kPIEGfxTargetAdreno;
+		if (!adreno || !fController->fAdrenoCoverageLogged) {
+			if (adreno) fController->fAdrenoCoverageLogged = true;
+			IOLog("PIEGfx: %.8s DMA coverage rejected bytes=%llu expected=%llu\n", adreno ? "Adreno" : "V3D",
+			    (unsigned long long)covered, (unsigned long long)object->info.length);
+		}
 		return kIOReturnNotPermitted;
 	}
 	return kIOReturnSuccess;
@@ -558,7 +594,7 @@ IOReturn
 PIEGfxUserClient::createBuffer(const PIEGfxAllocateBufferRequest *request, MemoryObject **output)
 {
 	*output = NULL;
-	if (request->target >= kPIEGfxExtendedTargetCount || request->length == 0 ||
+	if (!piegfx_target_valid(fController->fSoC, request->target) || request->length == 0 ||
 	    request->length > kPIEGfxClientMemoryLimit ||
 	    piegfx_allocation_cache(request->flags) == 0) {
 		return kIOReturnBadArgument;
@@ -570,6 +606,12 @@ PIEGfxUserClient::createBuffer(const PIEGfxAllocateBufferRequest *request, Memor
 	if (request->target == kPIEGfxTargetDE33 && (!fController->fDE33Ready || (fExtensions & kPIEGfxExtensionDE33) == 0)) {
 		return kIOReturnNotPermitted;
 	}
+	if (request->target == kPIEGfxTargetOVL && (!fController->fOVLReady || (fExtensions & kPIEGfxExtensionOVL) == 0)) {
+		return kIOReturnNotPermitted;
+	}
+	if (request->target == kPIEGfxTargetAdreno && (fExtensions & kPIEGfxExtensionAdreno) == 0) {
+		return kIOReturnNotPermitted;
+	}
 	const uint64_t alignment = kPIEGfxMappingPageSize - 1;
 	uint64_t length = (request->length + alignment) & ~alignment;
 	IOReturn result = checkMemoryLimit(length);
@@ -578,7 +620,9 @@ PIEGfxUserClient::createBuffer(const PIEGfxAllocateBufferRequest *request, Memor
 	}
 	uint64_t mask;
 	uint64_t busMask = request->target == kPIEGfxTargetV3D ? fController->v3dDMAMask() :
-	    request->target == kPIEGfxTargetDE33 ? PIE_DE33_RAM_END - 1U : UINT64_MAX;
+	    request->target == kPIEGfxTargetAdreno ? kAdrenoAddressMask :
+	    request->target == kPIEGfxTargetDE33 ? PIE_DE33_RAM_END - 1U :
+	    request->target == kPIEGfxTargetOVL ? PIE_OVL_RAM_END - 1U : UINT64_MAX;
 	result = allocationMask(target, busMask, &mask);
 	if (result != kIOReturnSuccess) {
 		if (request->target == kPIEGfxTargetV3D) {
@@ -680,7 +724,7 @@ IOReturn
 PIEGfxUserClient::importSurface(IOExternalMethodArguments *args)
 {
 	const PIEGfxImportSurfaceRequest *request = (const PIEGfxImportSurfaceRequest *)args->structureInput;
-	if (request->target >= kPIEGfxExtendedTargetCount || request->reserved != 0 ||
+	if (!piegfx_target_valid(fController->fSoC, request->target) || request->reserved != 0 ||
 	    request->identifier == 0 || request->source > kPIEGfxSurfacePort) {
 		return kIOReturnBadArgument;
 	}
@@ -689,6 +733,12 @@ PIEGfxUserClient::importSurface(IOExternalMethodArguments *args)
 		return kIOReturnNotFound;
 	}
 	if (request->target == kPIEGfxTargetDE33 && (!fController->fDE33Ready || (fExtensions & kPIEGfxExtensionDE33) == 0)) {
+		return kIOReturnNotPermitted;
+	}
+	if (request->target == kPIEGfxTargetOVL && (!fController->fOVLReady || (fExtensions & kPIEGfxExtensionOVL) == 0)) {
+		return kIOReturnNotPermitted;
+	}
+	if (request->target == kPIEGfxTargetAdreno && (fExtensions & kPIEGfxExtensionAdreno) == 0) {
 		return kIOReturnNotPermitted;
 	}
 	IOSurfaceRoot *root = IOSurfaceRoot::get();
@@ -783,8 +833,12 @@ PIEGfxUserClient::getSegments(IOExternalMethodArguments *args)
 		output->flags = fController->fV3DPAWidth != 0 ?
 		    kPIEGfxDMAReachVerified : kPIEGfxDMAReachConservative;
 	} else if (object->info.target == kPIEGfxTargetMali) {
-		output->dmaAddressMask = UINT32_MAX;
+		output->dmaAddressMask = piegfx_mali_dma_mask(fController->fSoC);
 		output->flags = kPIEGfxDMAReachConservative;
+	} else if (object->info.target == kPIEGfxTargetAdreno) {
+		output->dmaAddressMask = kAdrenoAddressMask;
+		output->physicalAddressBits = 36;
+		output->flags = kPIEGfxDMAReachVerified;
 	}
 	return kIOReturnSuccess;
 }

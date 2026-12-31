@@ -202,7 +202,7 @@ PIEGfxController::blankDisplay(void)
 bool
 PIEGfxController::videoConsoleAbsent(void) const
 {
-	return !fHaveBootVideo && fConsoleBuffer == NULL && !fVOP2Ready && !fDE33Ready;
+	return !fHaveBootVideo && fConsoleBuffer == NULL && !fVOP2Ready && !fDE33Ready && !fOVLReady;
 }
 
 bool
@@ -475,7 +475,7 @@ PIEGfxController::verifyNativeConsole(const pie_console_copy_geometry_t *binding
 {
 	PIEGfxController *self = (PIEGfxController *)context;
 	const ConsoleSnapshot *snapshot = self->fRestoreSnapshot;
-	bool retained = self->fVOP2Ready || self->fDE33Ready;
+	bool retained = self->fVOP2Ready || self->fDE33Ready || self->fOVLReady;
 	bool boot = retained || (snapshot != NULL && self->isBootDisplay(snapshot));
 	const PE_Video &video = boot ? self->fBootVideo : self->fConsoleVideo;
 	uint32_t width = retained ? (uint32_t)video.v_width : snapshot != NULL ? snapshot->drawingWidth : 0;
@@ -532,6 +532,13 @@ PIEGfxController::verifyNativeConsole(const pie_console_copy_geometry_t *binding
 		if (self->fTraceLogs) IOLog("PIEGfx: native phase=de33\n");
 		if (!self->de33Restored()) {
 			IOLog("PIEGfx: native verify DE33 restoration failed\n");
+			return EIO;
+		}
+		return 0;
+	}
+	if (self->fOVLReady) {
+		if (!self->ovlRestored()) {
+			IOLog("PIEGfx: native verify OVL restoration failed\n");
 			return EIO;
 		}
 		return 0;

@@ -242,12 +242,71 @@ static int clockCommand(io_connect_t connection, uint64_t clock, const char *ope
     }
     return status;
 }
+static const char *adrenoStep(uint32_t step)
+{
+    static const char *const names[] = { "done", "bus clocks", "CX power on", "GMU clock rate", "GMU clocks",
+        "SMMU layout", "SMMU streams", "SMMU sync", "GX power off", "CX power off", "kept off" };
+    return step < sizeof(names) / sizeof(names[0]) ? names[step] : "unknown";
+}
+static int adrenoState(io_connect_t connection, PIEGfxAdrenoState *state)
+{
+    size_t size = sizeof(*state);
+    kern_return_t result = IOConnectCallStructMethod(connection, kPIEGfxAdrenoGetState, NULL, 0, state, &size);
+    if (!result && (size != sizeof(*state) || state->size != size || state->version != kPIEGfxABIVersion)) result = kIOReturnBadMessageID;
+    return report("AdrenoGetState", result);
+}
+static void adrenoPrint(const PIEGfxAdrenoState *state)
+{
+    printf("power %s step %s zap %s result %d faults %u\n", state->power == kPIEGfxOn ? "on" :
+        state->power == kPIEGfxOff ? "off" : "unknown", adrenoStep(state->powerStep),
+        state->zap == kPIEGfxAdrenoZapActive ? "active" : state->zap == kPIEGfxAdrenoZapNone ? "none" : "refused",
+        state->zapResult, state->faultCount);
+    if (state->faultCount) printf("last fault source %u status %#x syndrome %#x stream %#x address %#" PRIx64 " table %#" PRIx64 "\n",
+        state->faultSource, state->faultStatus, state->faultSyndrome, state->faultStream, state->faultAddress, state->faultTable);
+}
+static int adrenoSwitch(io_connect_t connection, bool on, uint32_t faults, double *milliseconds)
+{
+    uint64_t input[] = { kPIEGfxTargetAdreno, on ? kPIEGfxPowerOn : kPIEGfxPowerOff };
+    PIEGfxAdrenoState state;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    int status = report(on ? "GPUPower on" : "GPUPower off", IOConnectCallScalarMethod(connection, kPIEGfxGPUPower, input, 2, NULL, NULL));
+    *milliseconds = (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
+    if (adrenoState(connection, &state)) return 1;
+    if (!status && state.power == (on ? kPIEGfxOn : kPIEGfxOff) && !state.powerStep && state.faultCount == faults) return 0;
+    fprintf(stderr, "expected power %s step done faults %u\n", on ? "on" : "off", faults);
+    adrenoPrint(&state);
+    return 1;
+}
+static int adrenoCommand(io_connect_t connection, uint64_t cycles)
+{
+    uint64_t wanted = kPIEGfxExtensionAdreno, granted = 0;
+    uint32_t count = 1;
+    PIEGfxAdrenoState state;
+    if (report("NegotiateExtensions", IOConnectCallScalarMethod(connection, kPIEGfxNegotiateExtensions, &wanted, 1, &granted, &count))) return 1;
+    if (count != 1 || granted != wanted) { fprintf(stderr, "Adreno unavailable\n"); return 1; }
+    if (adrenoState(connection, &state)) return 1;
+    adrenoPrint(&state);
+    if (!cycles) return 0;
+    if (state.power != kPIEGfxOff) { fprintf(stderr, "the power must be off first\n"); return 1; }
+    double slowest[2] = { 0, 0 };
+    uint32_t faults = state.faultCount;
+    for (uint64_t cycle = 1; cycle <= cycles; cycle++) {
+        for (int on = 1; on >= 0; on--) {
+            double time;
+            if (adrenoSwitch(connection, on, faults, &time)) { fprintf(stderr, "stopped in cycle %" PRIu64 "\n", cycle); return 1; }
+            if (time > slowest[on]) slowest[on] = time;
+        }
+    }
+    printf("%" PRIu64 " power cycles, slowest on %.2f ms off %.2f ms\n", cycles, slowest[1], slowest[0]);
+    return 0;
+}
 static void usage(const char *name)
 {
     fprintf(stderr, "usage: %s [info | boot | copy-info | regs REGION OFFSET COUNT | peek REGION OFFSET | wait IRQ SECONDS |\n"
         "  alloc BYTES v3d|mali|hvs|vop2 wc|cached [contig] | surface ID TARGET |\n"
         "  power v3d|mali on|off|reset|state | clock ID get|range|state|on|off|set [HZ] |\n"
         "  console WIDTH HEIGHT rgb565|xrgb8888 | graphics 0|1 | shown | hidden | display-done |\n"
+        "  adreno state | adreno power [CYCLES] |\n"
         "  media info | media read [OFFSET COUNT] | media space]\n"
         "wait needs an enabled hardware interrupt cause. Serialize all operations with the display or GPU owner.\n", name);
 }
@@ -355,6 +414,14 @@ int main(int argc, char **argv)
         !strcmp(argv[3], "on") || !strcmp(argv[3], "off"))) || (argc == 5 && !strcmp(argv[3], "set") && number(argv[4], &b)));
     if (console) valid = argc == 5 && number(argv[2], &a) && number(argv[3], &b) && a <= UINT32_MAX && b <= UINT32_MAX &&
         (!strcmp(argv[4], "rgb565") || !strcmp(argv[4], "xrgb8888"));
+    bool adreno = !strcmp(command, "adreno");
+    if (adreno) {
+        valid = argc == 3 && !strcmp(argv[2], "state");
+        if (argc >= 3 && !strcmp(argv[2], "power")) {
+            a = 1;
+            valid = argc == 3 || (argc == 4 && number(argv[3], &a) && a && a <= 100000);
+        }
+    }
     if (graphics) valid = argc == 3 && number(argv[2], &a) && a <= 1;
     if (!valid) { usage(argv[0]); return 1; }
     io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching(kPIEGfxControllerClass));
@@ -378,7 +445,7 @@ int main(int argc, char **argv)
             a = !result ? value.index : a;
         }
     } else if (alloc || surface) role = b < kPIEGfxTargetHVS ? kPIEGfxGPUClient : kPIEGfxDisplayClient;
-    else if (power && strcmp(argv[3], "state")) role = kPIEGfxGPUClient;
+    else if (adreno || (power && strcmp(argv[3], "state"))) role = kPIEGfxGPUClient;
     else if (clock && (!strcmp(argv[3], "set") || !strcmp(argv[3], "on") || !strcmp(argv[3], "off")))
         role = a == kPIEGfxClockGPU ? kPIEGfxGPUClient : kPIEGfxDisplayClient;
     else if (console || graphics || shown || hidden || done) role = kPIEGfxDisplayClient;
@@ -394,6 +461,7 @@ int main(int argc, char **argv)
     else if (registers) status = argc == 4 ? peek(connection, &chosenRegion, b) : readRegisters(connection, a, b, c);
     else if (wait) status = waitEvents(connection, a, b);
     else if (alloc) status = allocation(connection, a, (uint32_t)b, (!strcmp(argv[4], "wc") ? kPIEGfxBufferWriteCombined : kPIEGfxBufferCached) | (argc == 6 ? kPIEGfxBufferContiguous : 0));
+    else if (adreno) status = adrenoCommand(connection, a);
     else if (surface) status = a && a <= UINT32_MAX ? imported(connection, (uint32_t)a, (uint32_t)b) : 1;
     else if (power) {
         uint64_t input[] = { a, !strcmp(argv[3], "on") ? kPIEGfxPowerOn : !strcmp(argv[3], "off") ? kPIEGfxPowerOff : kPIEGfxPowerReset };

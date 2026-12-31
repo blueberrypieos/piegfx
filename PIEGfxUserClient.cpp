@@ -244,7 +244,9 @@ PIEGfxMemory::revoke(void)
 
 const PIEGfxUserClient::Method PIEGfxUserClient::sMethods[kPIEGfxMethodCount] = {
 #define PIEGFX_DISPATCH(name, roles, si, in, so, out) { { &s##name, si, in, so, out }, roles },
-    PIEGFX_METHODS(PIEGFX_DISPATCH)
+#define PIEGFX_EMPTY(index) {},
+    PIEGFX_METHOD_TABLE(PIEGFX_DISPATCH, PIEGFX_EMPTY)
+#undef PIEGFX_EMPTY
 #undef PIEGFX_DISPATCH
 };
 
@@ -400,7 +402,11 @@ PIEGfxUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *a
         args->asyncWakePort != MACH_PORT_NULL ||
         (args->structureInputSize && !args->structureInput) ||
         (args->structureOutputSize && !args->structureOutput)) return kIOReturnBadArgument;
-	if (selector >= kPIEGfxMethodCount) {
+	if (selector >= kPIEGfxMethodCount || sMethods[selector].roles == 0 ||
+	    (selector >= kPIEGfxOVLSubmit && selector <= kPIEGfxOVLGetState &&
+	        !piegfx_target_valid(fController->fSoC, kPIEGfxTargetOVL)) ||
+	    (selector >= kPIEGfxAdrenoZap && selector <= kPIEGfxAdrenoGetState &&
+	        !piegfx_target_valid(fController->fSoC, kPIEGfxTargetAdreno))) {
 		return kIOReturnUnsupported;
 	}
 	if ((sMethods[selector].roles & fRole) == 0) return kIOReturnNotPermitted;
@@ -417,15 +423,15 @@ PIEGfxUserClient::resourceAllowed(uint32_t selector, IOExternalMethodArguments *
         uint32_t target = selector == kPIEGfxAllocateBuffer ?
             ((const PIEGfxAllocateBufferRequest *)args->structureInput)->target :
             ((const PIEGfxImportSurfaceRequest *)args->structureInput)->target;
-        return fRole == kPIEGfxRoleGPU ? !piegfx_display_target(target) : piegfx_display_target(target);
+        bool display = piegfx_target_valid(fController->fSoC, target) && piegfx_display_target(target);
+        return fRole == kPIEGfxRoleGPU ? !display : display;
     }
     case kPIEGfxReadRegisters:
     case kPIEGfxWriteRegisters:
     case kPIEGfxMaskedWriteRegisters: {
         uint32_t index = *(const uint32_t *)args->structureInput;
         return index < fController->fRegionCount &&
-            fRole == ((fController->fRegions[index].v3d || fController->fRegions[index].mali) ?
-                kPIEGfxRoleGPU : kPIEGfxRoleDisplay);
+            fRole == fController->fRegions[index].info.roles;
     }
     case kPIEGfxClockGet:
     case kPIEGfxClockRange:
@@ -519,12 +525,12 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
 		}
 		uint32_t regions = 0, interrupts = 0;
 		for (uint32_t i = 0; i < fController->fRegionCount; i++) {
-            bool gpu = fController->fRegions[i].v3d || fController->fRegions[i].mali;
-            if (fRole == kPIEGfxRoleMetadata || fRole == (gpu ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay)) regions++;
+            uint32_t role = fController->fRegions[i].info.roles;
+            if (fRole == kPIEGfxRoleMetadata || fRole == role) regions++;
         }
         for (uint32_t i = 0; i < fController->fInterruptCount; i++) {
-            bool gpu = fController->fInterrupts[i].node == fController->fV3DNode || fController->fInterrupts[i].node == fController->fMaliNode;
-            if (fRole == kPIEGfxRoleMetadata || fRole == (gpu ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay)) interrupts++;
+            uint32_t role = fController->fInterrupts[i].info.roles;
+            if (fRole == kPIEGfxRoleMetadata || fRole == role) interrupts++;
         }
 		if (selector == kPIEGfxGetInfoExtended) {
 			PIEGfxInfoExtended *info = (PIEGfxInfoExtended *)args->structureOutput;
@@ -551,7 +557,8 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
     case kPIEGfxGetBootMode: {
         PIEGfxBootMode mode = fController->fBootMode;
         bool full = fController->fSoC == kPIEGfxSoCRK3566 ||
-            (fController->fSoC == kPIEGfxSoCH700 && fController->fBootDisplayReady);
+            ((fController->fSoC == kPIEGfxSoCH700 || fController->fSoC == kPIEGfxSoCMT8189) &&
+            fController->fBootDisplayReady);
         if (!full) {
             if (!fController->fHaveBootVideo) return kIOReturnNotReady;
             const PE_Video &video = fController->fBootVideo;
@@ -580,7 +587,8 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
         if (args->scalarInput[0] > UINT32_MAX || args->scalarInput[1] > kPIEGfxPowerReset) return kIOReturnBadArgument;
         return fController->gpuPower((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1]);
     case kPIEGfxGPUPowerState:
-        if (args->scalarInput[0] != kPIEGfxTargetV3D && args->scalarInput[0] != kPIEGfxTargetMali) return kIOReturnBadArgument;
+        if (args->scalarInput[0] != kPIEGfxTargetV3D && args->scalarInput[0] != kPIEGfxTargetMali &&
+            (args->scalarInput[0] != kPIEGfxTargetAdreno || !fController->fAdreno)) return kIOReturnBadArgument;
         if (!fController->targetNode((uint32_t)args->scalarInput[0])) return kIOReturnNotFound;
         if (args->scalarInput[0] == kPIEGfxTargetMali) {
             uint32_t state = kPIEGfxUnknown;
@@ -590,6 +598,8 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
                 if (result != kIOReturnSuccess) return result;
             }
             args->scalarOutput[0] = state;
+        } else if (args->scalarInput[0] == kPIEGfxTargetAdreno) {
+            args->scalarOutput[0] = fController->adrenoPowerState();
         } else args->scalarOutput[0] = fController->v3dPowerStateExclusive();
         return kIOReturnSuccess;
     case kPIEGfxClockGet:
@@ -598,7 +608,7 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
     case kPIEGfxClockSetState:
         return fController->clockMethod(selector, args);
     case kPIEGfxNotifyDisplayDone:
-        if (fController->fSoC == kPIEGfxSoCRK3566 || fController->fSoC == kPIEGfxSoCH700) return kIOReturnUnsupported;
+        if (fController->fSoC != kPIEGfxSoCBCM2711 && fController->fSoC != kPIEGfxSoCBCM2712) return kIOReturnUnsupported;
         return fController->firmwareProperty(kPIEGfxFirmwareNotifyDisplayDone, NULL, 0);
 	case kPIEGfxSetConsoleMode:
 		return setConsoleMode(args, failure);
@@ -612,18 +622,30 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
 		if (fRole == kPIEGfxRoleGPU && fController->fMaliNode) {
 			fController->prepareMali();
 		}
-		uint32_t offered = fRole == kPIEGfxRoleGPU ? fController->maliExtensions() : fController->displayExtensions();
+		uint32_t offered = fRole == kPIEGfxRoleGPU ? fController->gpuExtensions() : fController->displayExtensions();
 		uint32_t granted = (uint32_t)(args->scalarInput[0] & kPIEGfxExtensionsKnown) & offered;
 		fExtensions = granted;
 		args->scalarOutput[0] = granted;
 		return kIOReturnSuccess;
 	}
+	case kPIEGfxAdrenoZap:
+	case kPIEGfxAdrenoTable:
+	case kPIEGfxAdrenoFlush:
+	case kPIEGfxAdrenoGetState:
+		return adrenoMethod(selector, args);
 	case kPIEGfxDE33GetState:
 		if (!fController->fDE33Ready && fController->fDE33Lock == NULL) return kIOReturnUnsupported;
 		fController->de33State((PIEGfxDE33State *)args->structureOutput);
 		return kIOReturnSuccess;
+	case kPIEGfxOVLSubmit:
+		return fController->ovlSubmit(this, (const PIEGfxOVLPlan *)args->structureInput,
+		    (PIEGfxOVLState *)args->structureOutput);
+	case kPIEGfxOVLGetState:
+		if (!fController->fOVLReady) return kIOReturnUnsupported;
+		fController->ovlState((PIEGfxOVLState *)args->structureOutput);
+		return kIOReturnSuccess;
 	case kPIEGfxConsoleShown:
-		if (fController->fSoC == kPIEGfxSoCH700) return kIOReturnUnsupported;
+		if (fController->fSoC == kPIEGfxSoCH700 || fController->fSoC == kPIEGfxSoCMT8189) return kIOReturnUnsupported;
 		if (!fController->fVOP2Ready) return fController->consoleShown(args, failure);
         if (!fController->restoreVOP2(true)) return kIOReturnNotReady;
         *static_cast<PIEGfxConsoleSnapshotInfo *>(args->structureOutput) =
@@ -643,8 +665,8 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
 	switch (selector) {
 	case kPIEGfxGetRegion:
         for (uint32_t i = 0, ordinal = 0; i < fController->fRegionCount; i++) {
-            bool gpu = fController->fRegions[i].v3d || fController->fRegions[i].mali;
-            if (fRole != kPIEGfxRoleMetadata && fRole != (gpu ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay)) continue;
+            uint32_t role = fController->fRegions[i].info.roles;
+            if (fRole != kPIEGfxRoleMetadata && fRole != role) continue;
             if (ordinal++ == index) {
                 memcpy(args->structureOutput, &fController->fRegions[i].info, sizeof(PIEGfxRegion));
                 return kIOReturnSuccess;
@@ -653,8 +675,8 @@ PIEGfxUserClient::dispatchSlow(uint32_t selector, IOExternalMethodArguments *arg
         return kIOReturnBadArgument;
 	case kPIEGfxGetInterrupt:
         for (uint32_t i = 0, ordinal = 0; i < fController->fInterruptCount; i++) {
-            bool gpu = fController->fInterrupts[i].node == fController->fV3DNode || fController->fInterrupts[i].node == fController->fMaliNode;
-            if (fRole != kPIEGfxRoleMetadata && fRole != (gpu ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay)) continue;
+            uint32_t role = fController->fInterrupts[i].info.roles;
+            if (fRole != kPIEGfxRoleMetadata && fRole != role) continue;
             if (ordinal++ == index) {
                 memcpy(args->structureOutput, &fController->fInterrupts[i].info, sizeof(PIEGfxInterrupt));
                 return kIOReturnSuccess;
@@ -692,8 +714,7 @@ PIEGfxUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options,
     if (type >= kPIEGfxRegionBase && type < kPIEGfxBufferBase) {
         uint32_t index = type - kPIEGfxRegionBase;
         if (index >= fController->fRegionCount) return kIOReturnBadArgument;
-        if (fRole != ((fController->fRegions[index].v3d || fController->fRegions[index].mali) ?
-            kPIEGfxRoleGPU : kPIEGfxRoleDisplay)) return kIOReturnNotPermitted;
+        if (fRole != fController->fRegions[index].info.roles) return kIOReturnNotPermitted;
     }
 	return fController->clientMethod(this, ^IOReturn {
 		PIEGfxMemory *descriptor;
@@ -728,6 +749,9 @@ PIEGfxUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options,
 			const PIEGfxRegion &info = fController->fRegions[index].info;
             if (fController->fRegions[index].mali && (__c11_atomic_load(&fController->fGPUSuspended, __ATOMIC_ACQUIRE) ||
                 fController->maliPowerState() != kPIEGfxOn)) return kIOReturnNotReady;
+			if (fController->fRegions[index].adreno && fController->adrenoPowerState() != kPIEGfxOn) {
+				return kIOReturnNotReady;
+			}
 			if (fController->fRegions[index].v3d &&
 			    (fController->fV3DRetirementFailed || fController->v3dPowerStateExclusive() != kPIEGfxOn)) {
 				if (fRegionMemory[index] == NULL || fRegionMemory[index]->setMappingAllowed(false)) {

@@ -95,7 +95,8 @@ PIEGfxController::initializeConsole(void)
 IOReturn
 PIEGfxUserClient::setConsoleMode(IOExternalMethodArguments *args, PIEGfxScanoutFailure *failure)
 {
-	if (fController->fSoC == kPIEGfxSoCRK3566 || fController->fSoC == kPIEGfxSoCH700) return kIOReturnUnsupported;
+	if (fController->fSoC == kPIEGfxSoCRK3566 || fController->fSoC == kPIEGfxSoCH700 ||
+	    fController->fSoC == kPIEGfxSoCMT8189) return kIOReturnUnsupported;
 	if (args->structureInputDescriptor != NULL || args->structureOutputDescriptor != NULL ||
 	    args->structureInput == NULL || args->structureOutput == NULL ||
 	    args->structureInputSize != sizeof(PIEGfxConsoleModeRequest) ||

@@ -10,6 +10,8 @@ Files-Included:
  PIEBootFramebufferController.h
  PIEBootFramebufferHelpers.h
  PIEGfxAccess.h
+ PIEGfxAdreno.cpp
+ PIEGfxAdreno.h
  PIEGfxBuffers.cpp
  PIEGfxConsole.cpp
  PIEGfxController.cpp
@@ -23,6 +25,8 @@ Files-Included:
  PIEGfxMedia.h
  PIEGfxMediaCore.h
  PIEGfxMemoryIndex.h
+ PIEGfxOVL.cpp
+ PIEGfxOVL.h
  PIEGfxPieces.h
  PIEGfxPlatform.h
  PIEGfxPower.cpp

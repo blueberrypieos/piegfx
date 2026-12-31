@@ -6,6 +6,7 @@
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <libkern/OSByteOrder.h>
@@ -63,7 +64,7 @@ PIEGfxController::clientMethod(PIEGfxUserClient *client, IOReturn (^work)(void),
 		} else if (selector == kPIEGfxDE33Submit && result == kIOReturnSuccess && fDE33RetainedReplaced) {
 			fDE33RetainedReplaced = false;
 			retainedEvent(kPIEGfxRetainedDE33MS);
-		} else if (selector == kPIEGfxDE33Submit && result == kIOReturnSuccess) {
+		} else if ((selector == kPIEGfxDE33Submit || selector == kPIEGfxOVLSubmit) && result == kIOReturnSuccess) {
 			retainedCommit(kPIEGfxRetainedDE33MS);
 		}
 		return kIOReturnSuccess;
@@ -290,8 +291,18 @@ PIEGfxController::start(IOService *provider)
         }
     } else if (fSoC == kPIEGfxSoCH700) {
         initializeDE33();
+    } else if (fSoC == kPIEGfxSoCMT8189) {
+        IOPMrootDomain *root = getPMRootDomain();
+        if (root == NULL) return false;
+        fSleepAssertion = root->createPMAssertion(kIOPMDriverAssertionCPUBit, kIOPMDriverAssertionLevelOn,
+            this, "com.blueberrypieos.driver.PIEGfx.MT8189");
+        if (fSleepAssertion == kIOPMUndefinedDriverAssertionID) {
+            IOLog("PIEGfx: MT8189 could not prevent sleep\n");
+            return false;
+        }
+        if (!initializeOVL()) IOLog("PIEGfx: MT8189 display unavailable, keeping console copy\n");
     } else if (simplePicture()) {
-        IOLog("PIEGfx: SoC=%u: console copy only\n", fSoC);
+        IOLog("PIEGfx: SoC=%u: console copy%.16s\n", fSoC, fAdreno != NULL ? " and Adreno 650" : " only");
     } else if (!initializeConsole()) return false;
 	registerService();
 	IOLog("PIEGfx: SoC=%u, %u regions, %u interrupts\n", fSoC, fRegionCount, fInterruptCount);
@@ -323,6 +334,7 @@ PIEGfxController::stop(IOService *provider)
             client->release();
         }
         stopDE33();
+        stopOVL();
 		if (fNativeTouched || fGPUTouched) {
 			retireGPU();
 			releaseRetainedMemory();
@@ -353,6 +365,10 @@ PIEGfxController::stop(IOService *provider)
 		fInterruptGateAdded = false;
 	}
 	if (fStarted) {
+		if (fSleepAssertion != kIOPMUndefinedDriverAssertionID) {
+			getPMRootDomain()->releasePMAssertion(fSleepAssertion);
+			fSleepAssertion = kIOPMUndefinedDriverAssertionID;
+		}
 		IOService::stop(provider);
 		fStarted = false;
 	}
@@ -390,6 +406,7 @@ PIEGfxController::free(void)
 		IOLockFree(fDE33WaitLock);
 		fDE33WaitLock = NULL;
 	}
+	freeOVL();
 	stopConsole(false);
 	if (fConsoleAttached && fNativeHeld) {
 		restoreBootConsole();
@@ -452,7 +469,7 @@ PIEGfxController::newUserClient(task_t task, void *securityID, UInt32 type,
 			}
 			fGate->commandSleep(fMethodActive ? (void *)&fMethodActive : (void *)&fActiveCalls, THREAD_UNINT);
 		}
-        if (type != kPIEGfxMetadataClient && simplePicture()) {
+        if (type != kPIEGfxMetadataClient && simplePicture() && (type != kPIEGfxGPUClient || fAdreno == NULL)) {
             return kIOReturnNotReady;
         }
         if (type == kPIEGfxDisplayClient && !displayReady()) {
@@ -494,9 +511,15 @@ PIEGfxController::newUserClient(task_t task, void *securityID, UInt32 type,
                 client->release();
                 return released != kIOReturnSuccess ? released : error == EBUSY ? kIOReturnExclusiveAccess : kIOReturnNotReady;
             }
-            IOReturn started = fSoC == kPIEGfxSoCH700 ? startDE33() : kIOReturnSuccess;
+            IOReturn started = fSoC == kPIEGfxSoCH700 ? startDE33() :
+                fSoC == kPIEGfxSoCMT8189 ? startOVL() : kIOReturnSuccess;
             if (started != kIOReturnSuccess) {
-                if (!fNativeHeld) pie_console_native_release();
+                if (fSoC == kPIEGfxSoCMT8189) {
+                    fNativeHeld = true;
+                    restoreNative(NULL);
+                } else if (!fNativeHeld) {
+                    pie_console_native_release();
+                }
                 client->fClosed = true;
                 client->detach(this);
                 client->release();
@@ -542,12 +565,14 @@ PIEGfxController::attachInterrupts(PIEGfxUserClient *client)
 		if (client->fRole == kPIEGfxRoleGPU) fV3DInterruptsAllowed = powered;
 		for (unsigned i = 0; i < fInterruptCount; i++) {
 			Interrupt &line = fInterrupts[i];
-			if (client->fRole != ((line.node == fV3DNode || line.node == fMaliNode) ? kPIEGfxRoleGPU : kPIEGfxRoleDisplay)) {
+			if (client->fRole != line.info.roles) {
 				continue;
 			}
             if (line.internal) {
-                if (fSoC == kPIEGfxSoCH700 && fDE33Lock != NULL) {
-                    IOInterruptState state = IOSimpleLockLockDisableInterrupt(fDE33Lock);
+                IOSimpleLock *lock = fSoC == kPIEGfxSoCH700 ? fDE33Lock :
+                    fSoC == kPIEGfxSoCMT8189 ? fOVLLock : NULL;
+                if (lock != NULL) {
+                    IOInterruptState state = IOSimpleLockLockDisableInterrupt(lock);
                     __c11_atomic_store(&line.enabled, false, __ATOMIC_RELAXED);
                     __c11_atomic_store(&line.pending, false, __ATOMIC_RELAXED);
                     __c11_atomic_store(&line.count, 0, __ATOMIC_RELAXED);
@@ -556,7 +581,7 @@ PIEGfxController::attachInterrupts(PIEGfxUserClient *client)
                     line.suppressionLogged = false;
                     line.ready = false;
                     line.delivered = false;
-                    IOSimpleLockUnlockEnableInterrupt(fDE33Lock, state);
+                    IOSimpleLockUnlockEnableInterrupt(lock, state);
                 }
                 line.client = client;
                 continue;
@@ -688,6 +713,7 @@ PIEGfxController::releaseClient(PIEGfxUserClient *client)
         if (client->fNativeAccess) {
             if (fTraceLogs) IOLog("PIEGfx: close role=%u phase=display\n", client->fRole);
             if (fDE33Ready) restoreDE33();
+            else if (fOVLReady) restoreOVL();
             else if (fVOP2Ready) fVOP2Restored = restoreVOP2(true);
             else {
                 restored = recoverDisplay(false, client->fClosingMemory);
@@ -704,7 +730,7 @@ PIEGfxController::releaseClient(PIEGfxUserClient *client)
         if (!afterRestore) cleanup();
         if (client->fNativeAccess) {
             if (fTraceLogs) IOLog("PIEGfx: close role=%u phase=console\n", client->fRole);
-            if (fVOP2Ready || fDE33Ready) pie_console_set_graphics(false);
+            if (fVOP2Ready || fDE33Ready || fOVLReady) pie_console_set_graphics(false);
             else restoreConsole(restored);
             result = restoreNative(restored);
             if (afterRestore) cleanup();
@@ -838,7 +864,7 @@ PIEGfxController::interruptMethod(uint32_t selector, uint32_t index)
 		return kIOReturnBadArgument;
 	}
 	IOReturn handled;
-	if (de33InterruptMethod(selector, index, &handled)) {
+	if (internalInterruptMethod(selector, index, &handled)) {
 		return handled;
 	}
 	Interrupt &line = fInterrupts[index];
@@ -848,6 +874,10 @@ PIEGfxController::interruptMethod(uint32_t selector, uint32_t index)
 	if (line.node == fMaliNode && selector != kPIEGfxDisableInterrupt && !maliAck &&
 	    (__c11_atomic_load(&fGPUSuspended, __ATOMIC_ACQUIRE) || maliPowerState() != kPIEGfxOn ||
 	    __c11_atomic_load(&fMaliRetiring, __ATOMIC_ACQUIRE))) return kIOReturnNotReady;
+	if ((line.node == fAdrenoNode || line.node == fAdrenoGMUNode) && selector == kPIEGfxEnableInterrupt &&
+	    adrenoPowerState() != kPIEGfxOn) {
+		return kIOReturnNotReady;
+	}
 	IOFilterInterruptEventSource *source = __c11_atomic_load(&line.source, __ATOMIC_ACQUIRE);
 	if (source == NULL) {
 		return kIOReturnNotReady;
@@ -896,6 +926,7 @@ PIEGfxController::gpuPower(uint32_t device, uint32_t operation)
     if (operation > kPIEGfxPowerReset) return kIOReturnBadArgument;
     if (device == kPIEGfxTargetV3D && fV3DNode) return v3dPowerMethod(operation);
     if (device == kPIEGfxTargetMali && fMaliNode) return maliPowerMethod(operation);
+    if (device == kPIEGfxTargetAdreno && fAdreno) return adrenoPowerMethod(operation);
     return kIOReturnNotFound;
 }
 
@@ -938,7 +969,7 @@ PIEGfxController::clockMethod(uint32_t selector, IOExternalMethodArguments *args
     uint64_t rate = set ? args->scalarInput[1] : 0;
     if (set && (!rate || rate > UINT32_MAX)) return kIOReturnBadArgument;
     PIEGfxClockInfo info = { kPIEGfxABIVersion, sizeof(info), (uint32_t)clock, 0, 0, 0, 0 };
-    if (fSoC == kPIEGfxSoCRK3566 || fSoC == kPIEGfxSoCH700) {
+    if (fSoC == kPIEGfxSoCRK3566 || fSoC == kPIEGfxSoCH700 || fSoC == kPIEGfxSoCMT8189) {
         if (clock != kPIEGfxClockGPU) return kIOReturnUnsupported;
         return maliClockMethod(selector, args);
     } else {
@@ -987,9 +1018,10 @@ PIEGfxController::getTargets(PIEGfxInfo *info, uint32_t role) const
         PIEGfxTarget &target = info->targets[info->targetCount++];
         target.device = device; target.roles = roles;
         target.dmaAddressMask = device == kPIEGfxTargetV3D ? v3dDMAMask() :
+            device == kPIEGfxTargetMali ? piegfx_mali_dma_mask(fSoC) :
             device == kPIEGfxTargetHVS && fSoC == kPIEGfxSoCBCM2712 ? (1ULL << 40) - 1 : UINT32_MAX;
         target.coherency = kPIEGfxNoncoherent;
-        if (fSoC != kPIEGfxSoCH700 || device != kPIEGfxTargetMali) {
+        if ((fSoC != kPIEGfxSoCH700 && fSoC != kPIEGfxSoCMT8189) || device != kPIEGfxTargetMali) {
             for (IORegistryEntry *entry = node; entry; entry = entry->getParentEntry(gIODTPlane))
                 if (entry->getProperty("dma-coherent")) { target.coherency = kPIEGfxCoherent; break; }
         }
@@ -1034,7 +1066,8 @@ PIEGfxController::readRegisters(IOExternalMethodArguments *args)
 	    (uint64_t)request.count * sizeof(uint32_t) > region.info.length - request.offset) {
 		return kIOReturnBadArgument;
 	}
-	if (region.mapping == NULL || !v3dRegistersAccessible(region) || !maliRegistersAccessible(region)) {
+	if (region.mapping == NULL || !v3dRegistersAccessible(region) || !maliRegistersAccessible(region) ||
+	    (region.adreno && adrenoPowerState() != kPIEGfxOn)) {
 		return kIOReturnNotReady;
 	}
 	PIEGfxRegisterValues output = {};
@@ -1084,7 +1117,8 @@ PIEGfxController::writeRegisters(IOExternalMethodArguments *args, bool masked)
 			return kIOReturnBadArgument;
 		}
 	}
-	if (region.mapping == NULL || !v3dRegistersAccessible(region) || !maliRegistersAccessible(region)) {
+	if (region.mapping == NULL || !v3dRegistersAccessible(region) || !maliRegistersAccessible(region) ||
+	    (region.adreno && adrenoPowerState() != kPIEGfxOn)) {
 		return kIOReturnNotReady;
 	}
 	for (uint32_t i = 0; i < count; i++) {
